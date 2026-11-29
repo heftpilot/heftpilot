@@ -1,0 +1,843 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:heftpilot/utilities/wochenplan.dart';
+import 'package:heftpilot/daten/ablage.dart';
+import 'package:heftpilot/daten/gliederung.dart';
+import 'package:heftpilot/utilities/demo.dart';
+import 'package:heftpilot/utilities/verbinden.dart';
+import 'package:heftpilot/daten/paket_zip.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Content server: a class folder like `https://www.heftpilot.de/<klasse>/` with
+/// `katalog.json` and `pakete/*.zip`, protected by user and password.
+/// Address and login are set in the parents' area; the password is kept in
+/// the secure storage of the device (iOS keychain, Android keystore).
+
+class ServerZugang {
+  final String adresse;
+  final String benutzer;
+  final String passwort;
+  const ServerZugang(this.adresse, this.benutzer, this.passwort);
+
+  /// Always ends with "/" so relative paths can be appended.
+  String get basis => adresse.endsWith('/') ? adresse : '$adresse/';
+
+  /// Class folder: the last part of the address (`…/2026-27-5c/` →
+  /// `2026-27-5c`). Part of the keys of learning progress and stamps, so
+  /// several classes on one device do not mix.
+  String get klasse =>
+      Uri.tryParse(adresse.trim())
+          ?.pathSegments
+          .where((t) => t.isNotEmpty)
+          .lastOrNull ??
+      '';
+
+  Map<String, String> get kopf => {
+        'Authorization':
+            'Basic ${base64Encode(utf8.encode('$benutzer:$passwort'))}',
+      };
+}
+
+class Paket {
+  final String id;
+  final String titel;
+  final String version;
+  final String stand;
+  final String datei;
+  final int groesse;
+  final String sha256;
+  final List<String> inhalt;
+
+  /// Exercise books and topics (catalogue format 2); empty for older ones.
+  final List<Heft> hefte;
+  final List<Thema> themen;
+
+  /// Format of the catalogue the package came with (1 when it has none).
+  final int format;
+
+  const Paket({
+    required this.id,
+    required this.titel,
+    required this.version,
+    required this.stand,
+    required this.datei,
+    required this.groesse,
+    required this.sha256,
+    required this.inhalt,
+    this.hefte = const [],
+    this.themen = const [],
+    this.format = 1,
+  });
+
+  PaketGliederung get gliederung => PaketGliederung(titel, hefte, themen);
+
+  factory Paket.fromJson(Map<String, dynamic> j, {int format = 1}) {
+    final id = j['id'] as String;
+    return Paket(
+        id: id,
+        titel: fachAnzeigeName(j['titel'] as String? ?? id),
+        version: j['version'] as String,
+        stand: j['stand'] as String? ?? '',
+        datei: j['datei'] as String,
+        groesse: j['groesse'] as int? ?? 0,
+        sha256: j['sha256'] as String? ?? '',
+        inhalt: ((j['inhalt'] as List?) ?? []).cast<String>(),
+        format: format,
+        hefte: [
+          for (final h in (j['hefte'] as List?) ?? const [])
+            if (h is Map)
+              Heft(id, (h['nummer'] as num).toInt(),
+                  h['name'] as String? ?? '', h['ordnung'] as String? ?? 'datum'),
+        ],
+        themen: [
+          for (final t in (j['themen'] as List?) ?? const [])
+            if (t is Map)
+              Thema(
+                  id,
+                  '${t['id']}',
+                  (t['heft'] as num?)?.toInt() ?? 0,
+                  '${t['nummer'] ?? ''}',
+                  t['name'] as String? ?? '',
+                  t['anzeige'] as String? ?? t['name'] as String? ?? ''),
+        ],
+      );
+  }
+}
+
+/// The catalogue of a class: its packages (one per subject) and the
+/// highlights.
+class Katalog {
+  final int format;
+  final int? jahrgang;
+  final List<Hervorhebung> hervorgehoben;
+  final List<Paket> pakete;
+
+  /// Address for problem reports (the one of the imprint); null when the
+  /// server does not say or it does not look like a mail address.
+  final String? kontakt;
+  const Katalog(this.format, this.jahrgang, this.hervorgehoben, this.pakete,
+      {this.kontakt});
+
+  factory Katalog.fromJson(Map<String, dynamic> j) {
+    final format = (j['format'] as num?)?.toInt() ?? 1;
+    return Katalog(
+      format,
+      (j['jahrgang'] as num?)?.toInt(),
+      [
+        for (final h in (j['hervorgehoben'] as List?) ?? const [])
+          if (h is Map)
+            Hervorhebung(
+              '${h['id']}',
+              h['anlass'] as String? ?? '',
+              h['bis'] as String? ?? '',
+              ((h['themen'] as List?) ?? const []).map((e) => '$e').toList(),
+              ((h['dokumente'] as List?) ?? const []).map((e) => '$e').toList(),
+              {
+                for (final e in ((h['gewichte'] as Map?) ?? const {}).entries)
+                  '${e.key}': (e.value as num?)?.toInt() ?? 1
+              },
+            ),
+      ],
+      [
+        for (final p in (j['pakete'] as List?) ?? const [])
+          Paket.fromJson(Map<String, dynamic>.from(p as Map), format: format),
+      ],
+      kontakt: Inhalte.mailAdresse(j['kontakt']),
+    );
+  }
+}
+
+/// Problems the parents' area and the start page explain in plain words.
+class InhalteFehler implements Exception {
+  final String text;
+  const InhalteFehler(this.text);
+  @override
+  String toString() => text;
+}
+
+/// An answer of the preview server that is no content: 401 (not logged in),
+/// 404, 409 (the draft still has errors, listed in [fehler]).
+class VorschauFehler extends InhalteFehler {
+  final int status;
+  final List<String> fehler;
+  const VorschauFehler(super.text, {required this.status, this.fehler = const []});
+
+  /// Not logged in: the page offers the login of the account.
+  bool get anmelden => status == 401;
+}
+
+/// What the preview loaded: the catalogue (one package) and the entry to
+/// open, from the address or else from the catalogue.
+class VorschauInhalt {
+  final Katalog katalog;
+  final String? eintrag;
+  final int anzahl;
+  const VorschauInhalt(this.katalog, this.eintrag, this.anzahl);
+}
+
+/// Result of connecting with a code.
+class Verbunden {
+  final String klasse;
+  final String geraet;
+
+  /// Lists loaded.
+  final int anzahl;
+
+  /// Why the contents could not be loaded (the access is entered anyway).
+  final String? ladefehler;
+  const Verbunden(this.klasse, this.geraet, this.anzahl, this.ladefehler);
+
+  String get text {
+    final wer = geraet.isEmpty ? 'Verbunden' : 'Verbunden als $geraet';
+    final wo = klasse.isEmpty ? '' : ' (Klasse $klasse)';
+    return ladefehler == null
+        ? '$wer$wo – $anzahl Listen geladen.'
+        : '$wer$wo. Die Inhalte konnten noch nicht geladen werden: '
+            '$ladefehler Unter „Inhalte“ später nochmal versuchen.';
+  }
+}
+
+class Inhalte {
+  static const _sicher = FlutterSecureStorage();
+
+  /// Replaceable in tests (package:http/testing.dart MockClient).
+  static http.Client client = http.Client();
+
+  /// Replaceable in tests (secure storage needs a device).
+  static ServerZugang? Function()? zugangFuerTests;
+
+  static ServerZugang? _zugang;
+
+  static Future<ServerZugang?> zugang() async {
+    if (zugangFuerTests != null) return zugangFuerTests!();
+    if (_zugang != null) return _zugang;
+    final adresse = await _sicher.read(key: 'server_adresse');
+    if (adresse == null || adresse.isEmpty) return null;
+    _zugang = ServerZugang(
+      adresse,
+      await _sicher.read(key: 'server_benutzer') ?? '',
+      await _sicher.read(key: 'server_passwort') ?? '',
+    );
+    return _zugang;
+  }
+
+  /// Replaceable in tests (secure storage needs a device): called instead of
+  /// writing the access.
+  static Future<void> Function(ServerZugang?)? zugangSetzenFuerTests;
+
+  static Future<void> zugangSetzen(ServerZugang? z) async {
+    if (zugangSetzenFuerTests != null) {
+      await zugangSetzenFuerTests!(z);
+      _zugang = z;
+      return;
+    }
+    if (z == null) {
+      for (final k in ['server_adresse', 'server_benutzer', 'server_passwort']) {
+        await _sicher.delete(key: k);
+      }
+    } else {
+      await _sicher.write(key: 'server_adresse', value: z.adresse.trim());
+      await _sicher.write(key: 'server_benutzer', value: z.benutzer.trim());
+      await _sicher.write(key: 'server_passwort', value: z.passwort);
+    }
+    _zugang = z;
+  }
+
+  // ------------------------------------------------------------ demo class
+
+  /// Enters the access to the demo class and loads its contents, as if the
+  /// parents had typed it in ("Eltern-Bereich → Inhalte-Server"). Only when
+  /// no class of their own is entered: it would replace that access.
+  /// Returns the number of lists loaded. If loading fails (offline), the
+  /// access is taken back and the error is thrown, so the button can be
+  /// tried again.
+  static Future<int> demoEintragen() async {
+    final vorher = await zugang();
+    if (vorher != null && !Demo.istDemo(vorher)) {
+      throw const InhalteFehler('Es ist schon eine eigene Klasse eingetragen. '
+          'Die Demo-Klasse würde sie ersetzen.');
+    }
+    await zugangSetzen(Demo.zugang);
+    try {
+      final katalog = await katalogLesen();
+      final ab = await abgewaehlt();
+      var anzahl = 0;
+      for (final p in katalog.pakete) {
+        if (!ab.contains(p.id)) anzahl += await laden(p);
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('inhalte_neu', []);
+      return anzahl;
+    } catch (_) {
+      if (vorher == null) await zugangSetzen(null);
+      rethrow;
+    }
+  }
+
+  /// Takes the demo class away again: its access and its lists. Classes of
+  /// their own and what the child achieved (progress, stamps, stars) stay.
+  static Future<void> demoEntfernen() async {
+    if (!Demo.istDemo(await zugang())) return;
+    await klasseAbmelden();
+  }
+
+  /// Signs the device off from its class: the access and everything that
+  /// came from the class (lists, outline, highlights). Lists imported by
+  /// hand and what the child achieved (progress, stamps, stars) stay.
+  static Future<void> klasseAbmelden() async {
+    final z = await zugang();
+    await zugangSetzen(null);
+    if (z != null) await klasseDatenEntfernen(z.klasse);
+    await Ablage.hervorhebungenErsetzen(const []);
+  }
+
+  /// The lists of the demo class and what the app remembers of its packages
+  /// (versions: otherwise a package of the same name in the class of its own
+  /// counts as "already loaded"). Also asks the server again at the next
+  /// start. Progress, stamps and stars stay.
+  static Future<void> demoDatenEntfernen() => klasseDatenEntfernen(Demo.klasse);
+
+  /// The lists of a class and what the app remembers of its packages.
+  static Future<void> klasseDatenEntfernen(String klasse) async {
+    final prefs = await SharedPreferences.getInstance();
+    final weg = await Ablage.klasseEntfernen(klasse);
+    for (final p in weg) {
+      await paketVergessen(p);
+    }
+    final ab = (prefs.getStringList('faecher_abgewaehlt') ?? [])
+        .where((p) => !weg.contains(p))
+        .toList();
+    await prefs.setStringList('faecher_abgewaehlt', ab);
+    await prefs.setStringList('inhalte_neu', []);
+    await prefs.remove('inhalte_geprueft');
+  }
+
+  /// The device moved to another class: the lists of the one before go.
+  /// Same class (a new access to it): nothing to remove.
+  static Future<void> vorigeKlasseEntfernen(
+      ServerZugang? vorher, ServerZugang neu) async {
+    if (vorher == null || vorher.klasse.isEmpty || vorher.klasse == neu.klasse) {
+      return;
+    }
+    await klasseDatenEntfernen(vorher.klasse);
+  }
+
+  /// Lists of another class than the one entered are still on the device
+  /// (left over from earlier switches): removes them. Lists imported by hand
+  /// (no class) stay; with no access at all nothing is touched. True if
+  /// there were any.
+  static Future<bool> fremdeKlassenEntfernen() async {
+    final z = await zugang();
+    if (z == null) return false;
+    final fremd = {
+      for (final l in await Ablage.listen())
+        if (l.klasse.isNotEmpty && l.klasse != z.klasse) l.klasse
+    };
+    for (final k in fremd) {
+      await klasseDatenEntfernen(k);
+    }
+    return fremd.isNotEmpty;
+  }
+
+  // ------------------------------------------------- connect with a code
+
+  /// Hands the code in (once, never sent again by itself), enters the access
+  /// of this device the server answers with and loads the contents. The
+  /// access stays even if loading fails afterwards: the code is used up, the
+  /// access is good, and the contents can be loaded from "Inhalte" later
+  /// ([Verbunden.ladefehler] says why not).
+  static Future<Verbunden> verbinden(VerbindenCode v) async {
+    final http.Response antwort;
+    try {
+      antwort = await client
+          .post(v.adresse,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'code': v.code}))
+          .timeout(const Duration(seconds: 30));
+    } on SocketException {
+      throw await _keineVerbindung(v.adresse);
+    } on http.ClientException {
+      throw await _keineVerbindung(v.adresse);
+    } on Exception {
+      throw const InhalteFehler('Der Server antwortet nicht. Falls der Code '
+          'nicht mehr geht, zeigt das Konto einen neuen.');
+    }
+    Object? json;
+    try {
+      json = jsonDecode(utf8.decode(antwort.bodyBytes));
+    } catch (_) {
+      json = null;
+    }
+    if (antwort.statusCode == 400 || antwort.statusCode == 410) {
+      final fehler = json is Map ? json['fehler'] : null;
+      throw InhalteFehler(fehler is String && fehler.isNotEmpty
+          ? fehler
+          : 'Der Code ist ungültig oder abgelaufen.');
+    }
+    if (antwort.statusCode != 200) {
+      throw InhalteFehler('Fehler vom Server (${antwort.statusCode}).');
+    }
+    final a = VerbundenAntwort.ausJson(json);
+    final adresse = a == null ? null : Uri.tryParse(a.server.trim());
+    // the access must come from the server the code was handed in to
+    if (a == null ||
+        adressePruefen(a.server) != null ||
+        adresse!.host != v.server.host) {
+      throw const InhalteFehler('Die Antwort des Servers passt nicht.');
+    }
+    final vorher = await zugang();
+    final neu = ServerZugang(a.server.trim(), a.benutzer, a.passwort);
+    await zugangSetzen(neu);
+    // another class than before (the demo class too): its lists go, the
+    // new class' own come
+    await vorigeKlasseEntfernen(vorher, neu);
+    await fremdeKlassenEntfernen();
+    var anzahl = 0;
+    String? ladefehler;
+    try {
+      final katalog = await katalogLesen();
+      final ab = await abgewaehlt();
+      for (final p in katalog.pakete) {
+        if (!ab.contains(p.id)) anzahl += await laden(p);
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('inhalte_neu', []);
+    } on InhalteFehler catch (f) {
+      ladefehler = f.text;
+    }
+    return Verbunden(a.klasse, a.geraet, anzahl, ladefehler);
+  }
+
+  /// Only https: iOS refuses plain http, and the password must not travel
+  /// unencrypted.
+  static String? adressePruefen(String adresse) {
+    final uri = Uri.tryParse(adresse.trim());
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      return 'Die Adresse muss mit https:// beginnen.';
+    }
+    return null;
+  }
+
+  /// Parents' account page next to the class folders: drop the class folder,
+  /// append `konto/` (`…/heftpilot/<klasse>/` → `…/heftpilot/konto/`).
+  /// Null if the address is no https address with a class folder.
+  static String? kontoAdresse(String adresse) {
+    if (adressePruefen(adresse) != null) return null;
+    final uri = Uri.parse(adresse.trim());
+    final teile = uri.pathSegments.where((t) => t.isNotEmpty).toList();
+    if (teile.isEmpty) return null;
+    return uri
+        .replace(
+            pathSegments: [...teile.sublist(0, teile.length - 1), 'konto', ''],
+            query: null,
+            fragment: null)
+        .toString();
+  }
+
+  /// Whether a host name can be resolved (DNS only, nothing is fetched).
+  /// Replaceable in tests.
+  static Future<bool> Function(String host) aufloesbar = (host) async {
+    if (kIsWeb) return true; // the browser cannot look up names
+    try {
+      final a = await InternetAddress.lookup(host)
+          .timeout(const Duration(seconds: 10));
+      return a.isNotEmpty;
+    } on Exception {
+      return false;
+    }
+  };
+
+  /// Why the server cannot be reached: the server itself, a wrong address,
+  /// or no internet at all (e.g. flight mode).
+  static Future<InhalteFehler> _keineVerbindung(Uri adresse) async {
+    if (await aufloesbar(adresse.host)) {
+      return const InhalteFehler('Der Inhalte-Server antwortet nicht.');
+    }
+    if (await aufloesbar('example.com')) {
+      return InhalteFehler(
+          'Die Adresse „${adresse.host}“ gibt es nicht – bitte prüfen.');
+    }
+    return const InhalteFehler('Keine Verbindung zum Internet – ist WLAN an '
+        'und der Flugmodus aus?');
+  }
+
+  /// First entry of an access: user or password typed wrong.
+  static const zugangFalsch = 'Benutzer oder Passwort stimmen nicht.';
+
+  /// An access that worked before is refused (401).
+  static const zugangVorbei = 'Dieser Zugang gilt nicht mehr. Die Inhalte '
+      'bleiben, neue kommen nicht. Bitte die Eltern fragen, ob sie das Handy '
+      'neu verbinden (Einstellungen → Eltern-Bereich → Mit QR-Code '
+      'verbinden).';
+
+  static Future<http.Response> _holen(ServerZugang z, String pfad) async {
+    final http.Response antwort;
+    final adresse = Uri.parse(z.basis + pfad);
+    try {
+      antwort = await client
+          .get(adresse, headers: z.kopf)
+          .timeout(const Duration(seconds: 60));
+    } on SocketException {
+      throw await _keineVerbindung(adresse);
+    } on http.ClientException {
+      throw await _keineVerbindung(adresse);
+    } on Exception {
+      throw const InhalteFehler('Der Inhalte-Server antwortet nicht.');
+    }
+    if (antwort.statusCode == 401) {
+      // Nothing is removed here: the lists and the progress stay. A device
+      // that has loaded contents with this access before had its access
+      // taken away on the server (family removed, account deleted); one
+      // that has not just got the first entry wrong.
+      final schonGeladen = (await Ablage.listen()).any((l) => l.klasse == z.klasse);
+      throw InhalteFehler(schonGeladen ? zugangVorbei : zugangFalsch);
+    }
+    if (antwort.statusCode == 404) {
+      throw const InhalteFehler('Unter dieser Adresse gibt es keine Inhalte.');
+    }
+    if (antwort.statusCode != 200) {
+      throw InhalteFehler('Fehler vom Server (${antwort.statusCode}).');
+    }
+    return antwort;
+  }
+
+  /// The catalogue as the server has it. Every successful fetch also takes
+  /// over what the app keeps of it (see [abgleichen]).
+  static Future<Katalog> katalogLesen() async {
+    final z = await zugang();
+    if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    final antwort = await _holen(z, 'katalog.json');
+    final Katalog katalog;
+    try {
+      katalog = Katalog.fromJson(
+          jsonDecode(utf8.decode(antwort.bodyBytes)) as Map<String, dynamic>);
+    } catch (_) {
+      // also a TypeError from a field of the wrong type (an Error, not an
+      // Exception)
+      throw const InhalteFehler('Der Katalog des Servers ist nicht lesbar.');
+    }
+    await abgleichen(katalog);
+    return katalog;
+  }
+
+  static Future<List<Paket>> katalog() async => (await katalogLesen()).pakete;
+
+  // ---------------------------------------------------- chosen subjects
+
+  /// Packages the parents switched off (nothing is loaded for them).
+  static Future<Set<String>> abgewaehlt() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList('faecher_abgewaehlt') ?? []).toSet();
+  }
+
+  static Future<void> abwaehlen(String paket, bool ab) async {
+    final prefs = await SharedPreferences.getInstance();
+    final menge = (prefs.getStringList('faecher_abgewaehlt') ?? []).toSet();
+    ab ? menge.add(paket) : menge.remove(paket);
+    await prefs.setStringList('faecher_abgewaehlt', menge.toList());
+  }
+
+  /// A mail address as the server may send it: one @, no spaces or angle
+  /// brackets (nothing that could add header lines to a mailto: link).
+  /// Null for anything else.
+  static String? mailAdresse(Object? wert) {
+    if (wert is! String) return null;
+    final a = wert.trim();
+    if (a.length > 120) return null;
+    return RegExp(r'^[^\s@<>"%,;?&]+@[^\s@<>"%,;?&]+\.[^\s@<>"%,;?&]+$')
+            .hasMatch(a)
+        ? a
+        : null;
+  }
+
+  /// Where problem reports go, as the catalogue said last time.
+  static Future<String?> kontakt() async =>
+      mailAdresse((await SharedPreferences.getInstance()).getString('kontakt'));
+
+  /// Year of the class from the catalogue (for the suggested look); null
+  /// when the server did not say.
+  static Future<int?> jahrgang() async =>
+      (await SharedPreferences.getInstance()).getInt('jahrgang');
+
+  /// Takes over what the catalogue says besides the packages: the
+  /// highlights and the year; packages that are no longer in the catalogue
+  /// (and their lists) are removed from the device. Only called with a
+  /// catalogue that was read, so a fetch that fails changes nothing.
+  static Future<void> abgleichen(Katalog k) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (k.jahrgang != null) await prefs.setInt('jahrgang', k.jahrgang!);
+    if (k.kontakt != null) await prefs.setString('kontakt', k.kontakt!);
+    await Ablage.hervorhebungenErsetzen(k.hervorgehoben);
+    await Wochenplan.gewichteMerken(k.hervorgehoben);
+    // an empty catalogue is more likely a server slip than "all subjects gone"
+    if (k.pakete.isEmpty) return;
+    final im = {for (final p in k.pakete) p.id};
+    for (final p in await Ablage.pakete()) {
+      if (!im.contains(p)) await Ablage.paketEntfernen(p);
+    }
+  }
+
+  static Future<String?> _gemerkt(String paketId) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('paket_$paketId');
+  }
+
+  /// Whether all lists of the package are on the device. Lists can be
+  /// deleted in the app; then the package must be loadable again.
+  ///
+  /// Compared are the titles of the lists that were loaded last time, not
+  /// the ones the server has now: a new list on the server must not look
+  /// like "deleted on purpose". A device that has not remembered titles yet
+  /// (loaded by an older version) is fine with any list of the package.
+  static Future<bool> vorhanden(Paket p) async {
+    final titel = (await Ablage.listen())
+        .where((l) => l.paket == p.id)
+        .map((l) => l.titel)
+        .toSet();
+    if (titel.isEmpty) return false;
+    final gemerkt = (await SharedPreferences.getInstance())
+        .getStringList('$_titelKey${p.id}');
+    return gemerkt == null || gemerkt.every(titel.contains);
+  }
+
+  /// Key of the remembered titles of a package's lists.
+  static const _titelKey = 'inhalt_titel_';
+
+  static Future<void> _titelMerken(String paketId) async {
+    final titel = (await Ablage.listen())
+        .where((l) => l.paket == paketId)
+        .map((l) => l.titel)
+        .toSet()
+        .toList();
+    await (await SharedPreferences.getInstance())
+        .setStringList('$_titelKey$paketId', titel);
+  }
+
+  /// Forgets what is remembered of a package (versions, titles).
+  static Future<void> paketVergessen(String paketId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('paket_$paketId');
+    await prefs.remove('format2_$paketId');
+    await prefs.remove('$_titelKey$paketId');
+  }
+
+  /// Version on the device; null when never loaded or its lists were
+  /// deleted.
+  static Future<String?> installierteVersion(Paket p) async {
+    final v = await _gemerkt(p.id);
+    if (v == null || !await vorhanden(p)) return null;
+    return v;
+  }
+
+  /// For the hint on the start page: never loaded, or changed on the
+  /// server. A package whose lists were deleted on purpose is not pushed
+  /// again (it can still be loaded on the contents page).
+  static Future<bool> istNeu(Paket p) async {
+    if ((await abgewaehlt()).contains(p.id)) return false;
+    final v = await _gemerkt(p.id);
+    if (v == null) return true;
+    if (!await vorhanden(p)) return false;
+    return v != p.version || await mussNachgeladen(p);
+  }
+
+  /// A package loaded before the outline existed: its lists have no place
+  /// yet, so it is loaded again (progress stays).
+  ///
+  /// Once only: after a load in format 2 the package is marked, so a list
+  /// without a kind (or with one this app does not know) does not make the
+  /// package load again at every start.
+  static Future<bool> mussNachgeladen(Paket p) async {
+    if (p.format < 2) return false;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('format2_${p.id}') ?? false) return false;
+    return Ablage.listenOhneOrt(p.id);
+  }
+
+  /// Downloads a package, checks it and replaces its lists. Progress in the
+  /// Wortkasten and stamps stay: both hang on the stable keys of the cards.
+  static Future<int> laden(Paket p) async {
+    final z = await zugang();
+    if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    final antwort = await _holen(z, p.datei);
+    final bytes = antwort.bodyBytes;
+    if (p.sha256.isNotEmpty && sha256.convert(bytes).toString() != p.sha256) {
+      throw const InhalteFehler(
+          'Das Paket ist beim Laden beschädigt worden – bitte noch einmal.');
+    }
+    final tmp = await getTemporaryDirectory();
+    final datei = File('${tmp.path}/paket_${p.id}.zip');
+    await datei.writeAsBytes(bytes);
+    try {
+      // new lists in, old ones of the package out, in one transaction: if
+      // the import breaks off, the old lists stay
+      final int anzahl;
+      try {
+        anzahl = await PaketZip.laden(datei,
+            paket: p.id,
+            klasse: z.klasse,
+            gliederung: p.format >= 2 ? p.gliederung : null);
+      } on Exception catch (e) {
+        throw InhalteFehler('Das Paket „${p.titel}“ ließ sich nicht laden: $e');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('paket_${p.id}', p.version);
+      await _titelMerken(p.id);
+      if (p.format >= 2) await prefs.setBool('format2_${p.id}', true);
+      await prefs.setStringList('inhalte_neu',
+          (prefs.getStringList('inhalte_neu') ?? [])..remove(p.id));
+      return anzahl;
+    } finally {
+      if (await datei.exists()) await datei.delete();
+    }
+  }
+
+  // ------------------------------------------------------ browser preview
+
+  /// Class of the lists of the preview (part of the keys of progress).
+  static const vorschauKlasse = 'vorschau';
+
+  /// The preview in the browser: catalogue and package from [basis] on the
+  /// address of the page ([seite]), with the login cookie the browser sends
+  /// by itself – no user, no password. The ZIP is unpacked in memory.
+  static Future<VorschauInhalt> vorschauLaden(String basis,
+      {String? eintrag, Uri? seite}) async {
+    final adresse = (seite ?? Uri.base).resolve(basis);
+    final katalogAntwort = await _vorschauHolen(adresse.resolve('katalog.json'));
+    final Katalog katalog;
+    final Object? vorschau;
+    try {
+      final j = jsonDecode(utf8.decode(katalogAntwort.bodyBytes))
+          as Map<String, dynamic>;
+      katalog = Katalog.fromJson(j);
+      vorschau = j['vorschau'];
+    } catch (_) {
+      throw const InhalteFehler('Der Katalog der Vorschau ist nicht lesbar.');
+    }
+    var anzahl = 0;
+    for (final p in katalog.pakete) {
+      final antwort = await _vorschauHolen(adresse.resolve(p.datei));
+      final bytes = antwort.bodyBytes;
+      if (p.sha256.isNotEmpty && sha256.convert(bytes).toString() != p.sha256) {
+        throw const InhalteFehler(
+            'Das Paket ist beim Laden beschädigt worden – bitte neu laden.');
+      }
+      try {
+        anzahl += await PaketZip.ausBytes(bytes,
+            paket: p.id,
+            klasse: vorschauKlasse,
+            gliederung: p.format >= 2 ? p.gliederung : null);
+      } on Exception catch (e) {
+        throw InhalteFehler('Das Paket „${p.titel}“ ließ sich nicht laden: $e');
+      }
+    }
+    final ausKatalog = vorschau is Map ? vorschau['eintrag'] : null;
+    return VorschauInhalt(katalog,
+        eintrag ?? (ausKatalog is String && ausKatalog.isNotEmpty ? ausKatalog : null),
+        anzahl);
+  }
+
+  static Future<http.Response> _vorschauHolen(Uri adresse) async {
+    final http.Response antwort;
+    try {
+      antwort =
+          await client.get(adresse).timeout(const Duration(seconds: 60));
+    } on Exception {
+      throw const InhalteFehler('Der Server antwortet nicht.');
+    }
+    if (antwort.statusCode == 200) return antwort;
+    // errors come as JSON: {"text": …, "fehler": […]}
+    Object? json;
+    try {
+      json = jsonDecode(utf8.decode(antwort.bodyBytes));
+    } catch (_) {
+      json = null;
+    }
+    final text = json is Map ? json['text'] : null;
+    final fehler = json is Map ? json['fehler'] : null;
+    throw VorschauFehler(
+      text is String && text.isNotEmpty
+          ? text
+          : switch (antwort.statusCode) {
+              401 => 'Bitte bei Heftpilot anmelden.',
+              404 => 'Diese Vorschau gibt es nicht (mehr).',
+              _ => 'Fehler vom Server (${antwort.statusCode}).',
+            },
+      status: antwort.statusCode,
+      fehler: [if (fehler is List) for (final f in fehler) '$f'],
+    );
+  }
+
+  /// Packages that are new or changed; [] when offline or not set up.
+  static Future<List<Paket>> neue() async {
+    try {
+      final alle = await katalog();
+      final ergebnis = <Paket>[];
+      for (final p in alle) {
+        if (await istNeu(p)) ergebnis.add(p);
+      }
+      return ergebnis;
+    } on InhalteFehler {
+      return [];
+    }
+  }
+
+  /// How often the start page asks the server for new contents. Was once
+  /// a day; approvals in the browser build the packages at once, so a day
+  /// was too slow.
+  static const pruefAbstand = Duration(hours: 1);
+
+  /// On start and when the app comes back to the front, at most every
+  /// [pruefAbstand]: are there new contents?
+  static Future<List<Paket>> neueWennFaellig({DateTime? jetzt}) async {
+    if (await zugang() == null) return [];
+    final prefs = await SharedPreferences.getInstance();
+    final nun = jetzt ?? DateTime.now();
+    // older versions stored only the day (2026-10-10): parses as midnight
+    final zuletzt = DateTime.tryParse(prefs.getString('inhalte_geprueft') ?? '');
+    // remember found updates so the hint stays until they are loaded
+    final gemerkt = prefs.getStringList('inhalte_neu') ?? [];
+    if (zuletzt != null &&
+        nun.difference(zuletzt) < pruefAbstand &&
+        gemerkt.isEmpty) {
+      return [];
+    }
+    final neu = await neue();
+    await prefs.setString('inhalte_geprueft', nun.toIso8601String());
+    await prefs.setStringList('inhalte_neu', neu.map((p) => p.id).toList());
+    return neu;
+  }
+
+  /// Pulled down on the start page: asks the server now, not only every
+  /// [pruefAbstand], and loads the packages whose version changed (or that
+  /// were never loaded; switched-off subjects and lists deleted on purpose
+  /// stay as they are). Returns the packages and the number of lists
+  /// loaded; a server that cannot be reached throws [InhalteFehler].
+  static Future<(int, int)> jetztAktualisieren({DateTime? jetzt}) async {
+    final geaendert = [
+      for (final p in await katalog())
+        if (await istNeu(p)) p
+    ];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        'inhalte_geprueft', (jetzt ?? DateTime.now()).toIso8601String());
+    final anzahl = await alleNeuenLaden(geaendert);
+    return (geaendert.length, anzahl);
+  }
+
+  /// Loads all new packages (start page: "Jetzt laden").
+  static Future<int> alleNeuenLaden(List<Paket> pakete) async {
+    var anzahl = 0;
+    for (final p in pakete) {
+      anzahl += await laden(p);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('inhalte_neu', []);
+    return anzahl;
+  }
+}

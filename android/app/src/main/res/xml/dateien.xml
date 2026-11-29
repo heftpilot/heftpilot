@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- photos for the parents' account (upload in the web view): taken by the
+     camera app into the cache, handed to the page, never kept -->
+<paths>
+    <cache-path name="fotos" path="fotos/" />
+</paths>

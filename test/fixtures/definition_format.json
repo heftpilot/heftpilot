@@ -1,0 +1,32 @@
+{
+ "title": "Englisch → Deutsch",
+ "description": "Stand 03.10.2026. Abschnitte: Heft S. 1, Heft S. 2, Heft S. 3, Heft S. 4",
+ "words": [
+  {
+   "word": "Welcome",
+   "definition": "Willkommen"
+  },
+  {
+   "word": "Hi / Hello",
+   "definition": "Hi / Hallo"
+  },
+  {
+   "word": "My name is …",
+   "definition": "Ich heiße …"
+  },
+  {
+   "word": "What's your name?",
+   "definition": "Wie heißt du?"
+  },
+  {
+   "word": "I'm (I am)",
+   "definition": "ich bin"
+  }
+ ],
+ "subsets": [
+  {
+   "from": 0,
+   "to": 4
+  }
+ ]
+}
