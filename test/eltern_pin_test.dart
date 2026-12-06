@@ -64,7 +64,7 @@ void main() {
     expect(find.text('PIN wiederholen'), findsOneWidget);
     await tippen(t, '1234');
     expect((ElternPin.gesetzt, ElternPin.laenge), (true, 4));
-    expect(find.text('Was wurde geübt'), findsOneWidget); // the area is open
+    expect(find.text('Fortschritt'), findsOneWidget); // the area is open
   });
 
   testWidgets('new PIN of 6 digits', (t) async {
@@ -79,7 +79,7 @@ void main() {
     expect(find.text('PIN wiederholen'), findsOneWidget);
     await tippen(t, '123456');
     expect((ElternPin.gesetzt, ElternPin.laenge), (true, 6));
-    expect(find.text('Was wurde geübt'), findsOneWidget);
+    expect(find.text('Fortschritt'), findsOneWidget);
   });
 
   testWidgets('the two entries must be the same', (t) async {
@@ -98,18 +98,18 @@ void main() {
     expect(find.text('4 Stellen'), findsNothing); // no choice any more
     await tippen(t, '2468'); // four digits: nothing yet
     expect(find.text('Falsche PIN'), findsNothing);
-    expect(find.text('Was wurde geübt'), findsNothing);
+    expect(find.text('Fortschritt'), findsNothing);
     await tippen(t, '246811');
     expect(find.text('Falsche PIN'), findsOneWidget);
     await tippen(t, '246810');
-    expect(find.text('Was wurde geübt'), findsOneWidget);
+    expect(find.text('Fortschritt'), findsOneWidget);
   });
 
   testWidgets('a PIN of 4 digits from an earlier version still works',
       (t) async {
     await start(t, pin: '4711');
     await tippen(t, '4711');
-    expect(find.text('Was wurde geübt'), findsOneWidget);
+    expect(find.text('Fortschritt'), findsOneWidget);
   });
 
   testWidgets('changing the PIN asks for a new one with the choice again',
@@ -119,6 +119,8 @@ void main() {
     addTearDown(t.view.reset);
     await start(t, pin: '4711');
     await tippen(t, '4711');
+    await t.tap(find.text('Hilfe und Sicherheit'));
+    await t.pumpAndSettle();
     await t.tap(find.text('PIN ändern'));
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     await t.pump();
@@ -134,13 +136,15 @@ void main() {
     addTearDown(t.view.reset);
     await start(t, pin: '4711');
     await tippen(t, '4711');
+    await t.tap(find.text('Hilfe und Sicherheit'));
+    await t.pumpAndSettle();
     await t.tap(find.text('PIN ändern'));
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     await t.pump();
     await t.tap(find.text('Abbrechen – die alte PIN bleibt'));
-    await t.pump();
+    await t.pumpAndSettle();
     expect(ElternPin.gesetzt, isTrue);
-    expect(find.text('PIN ändern'), findsOneWidget);
+    expect(find.text('Hilfe und Sicherheit'), findsOneWidget);
   });
 
   testWidgets("a parents' device opens without the PIN", (t) async {

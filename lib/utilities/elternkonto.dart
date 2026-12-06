@@ -77,6 +77,22 @@ class Elternkonto {
         .replace(queryParameters: {'klasse': z.klasse});
   }
 
+  /// The access the account is opened with: the one of the active class;
+  /// while the demo class is active (no person behind it) the first real
+  /// class of [alle] on the same server, so the parents still get to their
+  /// account. Otherwise [aktiv].
+  static ServerZugang? kontoZugang(
+      ServerZugang? aktiv, Iterable<ServerZugang> alle) {
+    if (aktiv == null || !Demo.istDemo(aktiv)) return aktiv;
+    final host = Uri.tryParse(aktiv.adresse.trim())?.host;
+    for (final z in alle) {
+      if (!Demo.istDemo(z) && Uri.tryParse(z.adresse.trim())?.host == host) {
+        return z;
+      }
+    }
+    return aktiv;
+  }
+
   /// Whether [url] is a file the account offers for sharing:
   /// `…/bearbeiten/fotos.pdf` (the photos of an entry as one PDF) or
   /// `…/scans/<id>/datei` (one photo or PDF).

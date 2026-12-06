@@ -8,6 +8,7 @@ import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/daten/listendatei.dart';
 import 'package:heftpilot/daten/paket_zip.dart';
 import 'package:heftpilot/utilities/inhalte.dart';
+import 'package:heftpilot/utilities/zugaenge.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -164,6 +165,36 @@ class Probe {
   /// Package id of a draft's lists.
   static String paketId(String entwurf, String paket) =>
       '${Liste.probePraefix}$entwurf.$paket';
+
+  /// Which class of this device a draft belongs to: `wechseln` is the entry
+  /// to switch to first (the draft is of another class of the device),
+  /// `fehler` says why the draft cannot be tried out (its class is not on
+  /// this device); both null when the active class is the right one (or the
+  /// device has no list of classes).
+  static Future<({KlassenEintrag? wechseln, String? fehler})> klasseZumLink(
+      ProbeLink link) async {
+    List<KlassenEintrag> liste;
+    KlassenEintrag? aktiv;
+    try {
+      liste = await Zugaenge.laden();
+      aktiv = await Zugaenge.aktiv();
+    } on Object {
+      return (wechseln: null, fehler: null);
+    }
+    bool passt(KlassenEintrag e) =>
+        Uri.tryParse(e.zugang.adresse.trim())?.host == link.basis.host &&
+        e.zugang.klasse == link.klasse;
+    if (aktiv != null && passt(aktiv)) return (wechseln: null, fehler: null);
+    for (final e in liste) {
+      if (passt(e)) return (wechseln: e, fehler: null);
+    }
+    if (liste.isEmpty) return (wechseln: null, fehler: null);
+    return (
+      wechseln: null,
+      fehler: 'Dieser Entwurf gehört zur Klasse „${link.klasse}“, die auf '
+          'diesem Gerät nicht eingetragen ist.'
+    );
+  }
 
   /// Loads the draft of [link] with the app's own access and puts its lists
   /// in; an earlier copy of the same draft is replaced. Credentials go only

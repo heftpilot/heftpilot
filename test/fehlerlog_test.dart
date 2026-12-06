@@ -197,8 +197,10 @@ void main() {
       'the report', (t) async {
     await t.runAsync(() => Fehlerlog.eintragen(StateError('kaputt'), null));
     await oeffnen(t);
-    expect(find.text('Problem melden'), findsOneWidget);
     expect(find.textContaining('1 gemerkt'), findsOneWidget);
+    await t.tap(find.text('Hilfe und Sicherheit'));
+    await t.pumpAndSettle();
+    expect(find.text('Problem melden'), findsOneWidget);
     await t.tap(find.text('Problem melden'));
     for (var i = 0; i < 20; i++) {
       await t.runAsync(
@@ -240,6 +242,8 @@ void main() {
 
   testWidgets('no errors: says so', (t) async {
     await oeffnen(t);
+    await t.tap(find.text('Hilfe und Sicherheit'));
+    await t.pumpAndSettle();
     expect(find.textContaining('keinen Fehler gemerkt'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });

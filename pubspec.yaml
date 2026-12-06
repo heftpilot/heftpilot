@@ -3,7 +3,7 @@ description: "Heftpilot – Lern-App aus den eigenen Schulheften."
 publish_to: 'none'
 
 # Calendar version YY.M.n, build number from 1 per version (see CLAUDE.md).
-version: 26.11.6+2
+version: 26.12.1+1
 
 environment:
   sdk: '>=3.4.3 <4.0.0'

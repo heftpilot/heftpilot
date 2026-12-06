@@ -8,6 +8,7 @@ import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/utilities/elternkonto.dart';
 import 'package:heftpilot/utilities/inhalte.dart';
+import 'package:heftpilot/widgets/meine_klassen.dart' show klassenText;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:heftpilot/utilities/probe.dart';
 import 'package:heftpilot/utilities/verbinden.dart';
@@ -161,6 +162,50 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
   /// drafts).
   Future<void> _probeOeffnen(ProbeLink link) async {
     final meldungen = ScaffoldMessenger.of(context);
+    // a draft of another class of this device: switch to it first, after
+    // asking (the lists of the active class go while it is parked)
+    final r = await Probe.klasseZumLink(link);
+    if (!mounted) return;
+    if (r.fehler != null) {
+      meldungen.showSnackBar(
+          SnackBar(content: Text(r.fehler!), duration: const Duration(seconds: 8)));
+      return;
+    }
+    var zugangJetzt = widget.zugang;
+    if (r.wechseln case final ziel?) {
+      final ja = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Zur ${klassenText(ziel)} wechseln?'),
+          content: const Text('Der Entwurf gehört zu dieser Klasse. Die '
+              'aktive Klasse wird dafür gewechselt; danach kannst du in '
+              '„Meine Klassen“ zurückwechseln.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Abbrechen')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Wechseln')),
+          ],
+        ),
+      );
+      if (ja != true || !mounted) return;
+      meldungen.showSnackBar(const SnackBar(
+          content: Text('Klasse wird geladen …'),
+          duration: Duration(seconds: 30)));
+      try {
+        await Inhalte.klasseWechseln(ziel.kennung);
+      } on InhalteFehler catch (e) {
+        meldungen
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+              content: Text('Die Klasse wurde nicht gewechselt: ${e.text}'),
+              duration: const Duration(seconds: 8)));
+        return;
+      }
+      zugangJetzt = await Inhalte.zugang();
+    }
     meldungen.showSnackBar(const SnackBar(
         content: Text('Entwurf wird geladen …'),
         duration: Duration(seconds: 30)));
@@ -183,7 +228,7 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
     if (!mounted) return;
     await Navigator.of(context).push(listen.length == 1
         ? ListenSeite.route(listen.first)
-        : textSeite(ProbeSeite(zugang: widget.zugang)));
+        : textSeite(ProbeSeite(zugang: zugangJetzt)));
   }
 
   Future<void> laden() async {

@@ -41,6 +41,29 @@ void main() {
     });
   });
 
+  group('access of the account', () {
+    const echt = ServerZugang(
+        'https://www.heftpilot.de/2026-27-5c/', 'u', 'p');
+    const andererHost = ServerZugang('https://other.example/x/5c/', 'u', 'p');
+
+    test('a real class opens its own account', () {
+      expect(Elternkonto.kontoZugang(echt, [Demo.zugang, andererHost]), echt);
+    });
+
+    test('demo active: the first real class of the same server', () {
+      expect(
+          Elternkonto.kontoZugang(Demo.zugang, [andererHost, Demo.zugang, echt]),
+          echt);
+    });
+
+    test('demo active without a real class: the demo, and none stays none',
+        () {
+      expect(Elternkonto.kontoZugang(Demo.zugang, [Demo.zugang, andererHost]),
+          Demo.zugang);
+      expect(Elternkonto.kontoZugang(null, [echt]), isNull);
+    });
+  });
+
   group('files to hand on', () {
     test('the two files of the account are shareable, others are not', () {
       bool t(String u) => Elternkonto.istTeilbar(Uri.parse(u));

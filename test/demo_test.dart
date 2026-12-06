@@ -208,6 +208,7 @@ void main() {
       await t.pumpWidget(const HeftpilotApp());
       await warten(t);
       expect(find.text('Demo-Klasse ausprobieren'), findsNothing);
+      expect(find.byKey(const ValueKey('start-zugang-vorhanden')), findsNothing);
     });
 
     testWidgets('a failed load says why and the button stays', (t) async {
@@ -248,15 +249,21 @@ void main() {
       expect(find.textContaining('tippen zum Eintragen'), findsOneWidget);
     });
 
-    testWidgets('a class of its own: the demo class is not offered', (t) async {
+    testWidgets('a class of its own: the demo class is offered under '
+        '"Inhalte und Fächer", the class stays', (t) async {
       aktuell = _eigene;
       await oeffnen(t);
-      expect(find.textContaining('Nicht möglich'), findsOneWidget);
+      await t.tap(find.text('Inhalte und Fächer'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Nicht möglich'), findsNothing);
+      expect(find.textContaining('tippen zum Eintragen'), findsOneWidget);
     });
 
     testWidgets('demo entered: can be removed', (t) async {
       aktuell = Demo.zugang;
       await oeffnen(t);
+      await t.tap(find.text('Inhalte und Fächer'));
+      await t.pumpAndSettle();
       expect(find.textContaining('tippen zum Entfernen'), findsOneWidget);
     });
   });

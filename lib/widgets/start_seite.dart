@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/gliederung.dart';
@@ -7,6 +8,9 @@ import 'package:heftpilot/main.dart';
 import 'package:heftpilot/utilities/breite.dart';
 import 'package:heftpilot/utilities/darstellung.dart';
 import 'package:heftpilot/utilities/demo.dart';
+import 'package:heftpilot/utilities/elternkonto.dart';
+import 'package:heftpilot/utilities/verbinden.dart';
+import 'package:heftpilot/widgets/elternkonto_seite.dart';
 import 'package:heftpilot/widgets/einstellungen_seite.dart' show webseiteOeffnen;
 import 'package:heftpilot/utilities/inhalte.dart';
 import 'package:heftpilot/utilities/reise.dart';
@@ -217,6 +221,13 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     setState(() => neuePakete = neuGefunden);
+    // the parked classes too (the dot in "Meine Klassen"); a failure here
+    // must not disturb the start page
+    try {
+      await Inhalte.geparkteKlassenPruefen();
+    } on Object {
+      // storage missing (tests, web) or the like
+    }
     if (nachladen.isNotEmpty) await _laden();
     await _darstellungVorschlagen();
   }
@@ -344,12 +355,45 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
             leading: const Icon(Icons.science),
             title: const Text(Demo.hinweis),
             subtitle: const Text('Eine eigene Klasse trägst du im '
-                'Eltern-Bereich unter „Inhalte-Server“ ein.'),
+                'Eltern-Bereich unter „Meine Klassen“ ein.'),
             // a tap leads there (PIN first)
             onTap: _elternBereich,
           ),
         ),
       );
+
+  /// "Ich habe schon einen Zugang": the account of the website in the web
+  /// view, without the parents' PIN (nothing is set up yet, and the page
+  /// only shows the account on the website). Mail address and code from the
+  /// mail, then the page offers to connect this app.
+  Future<void> _zugangVorhanden() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+        settings: const RouteSettings(name: breitRoute),
+        builder: (_) => ElternkontoSeite(
+              start: Uri.parse(Elternkonto.standardAdresse),
+              onVerbinden: _mitCodeVerbinden,
+            )));
+    if (mounted) _laden();
+  }
+
+  /// A code from the account (link `heftpilot://verbinden…`): connects this
+  /// app and loads the contents.
+  Future<void> _mitCodeVerbinden(VerbindenCode code) async {
+    final meldungen = ScaffoldMessenger.of(context);
+    meldungen.showSnackBar(const SnackBar(
+        content: Text('Verbinde … die Inhalte werden geladen.'),
+        duration: Duration(seconds: 30)));
+    String text;
+    try {
+      text = (await Inhalte.verbinden(code)).text;
+    } on InhalteFehler catch (e) {
+      text = e.text;
+    }
+    meldungen.hideCurrentSnackBar();
+    meldungen.showSnackBar(
+        SnackBar(content: Text(text), duration: const Duration(seconds: 8)));
+    if (mounted) await _laden();
+  }
 
   /// The parents' area (behind the PIN), e.g. to connect a class.
   void _elternBereich() => Navigator.of(context)
@@ -1036,6 +1080,16 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
                               'Moderatoren. Danach verbindest du die App im '
                               'Eltern-Bereich.',
                               textAlign: TextAlign.center),
+                          // a new installation, the access exists already
+                          if (keinZugang && !kIsWeb) ...[
+                            const SizedBox(height: 12),
+                            FilledButton.icon(
+                              key: const ValueKey('start-zugang-vorhanden'),
+                              onPressed: _zugangVorhanden,
+                              icon: const Icon(Icons.login),
+                              label: const Text('Ich habe schon einen Zugang'),
+                            ),
+                          ],
                           TextButton(
                               onPressed: _elternBereich,
                               child: const Text('Zum Eltern-Bereich')),

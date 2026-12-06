@@ -16,6 +16,7 @@ appear in the code of all Heftpilot repositories (`heftpilot` app,
 | Jahrgang | grade, year group | 5 to 13 – Heftpilot starts at grade 5 |
 | Klasse | class (form) | e.g. `5c`; its folder/key is `<schule>-<schuljahr>-<klasse>`, e.g. `abc-2026-27-5c` |
 | Klassen-Repo | class repository | private repo with the transcriptions of one class |
+| Meine Klassen | my classes | the classes on one device (up to eight, one active); page in the parents' area |
 | Fach | subject | `englisch`, `geographie`, `mathe` … – in the app also a Leitner box compartment, see below |
 | Stundenplan | timetable | |
 | Lehrkraft | teacher | |

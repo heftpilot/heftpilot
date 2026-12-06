@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:heftpilot/utilities/wochenplan.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
@@ -10,6 +10,9 @@ import 'package:heftpilot/utilities/breite.dart';
 import 'package:heftpilot/utilities/demo.dart';
 import 'package:heftpilot/utilities/elternkonto.dart';
 import 'package:heftpilot/utilities/fehlerlog.dart';
+import 'package:heftpilot/utilities/zugaenge.dart';
+import 'package:heftpilot/widgets/meine_klassen.dart' show klassenText;
+import 'package:heftpilot/widgets/meine_klassen_seite.dart';
 import 'package:heftpilot/utilities/inhalte.dart';
 import 'package:heftpilot/utilities/lernhilfe.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
@@ -54,6 +57,22 @@ class ElternPage extends StatefulWidget {
 }
 
 class _ElternPageState extends State<ElternPage> {
+  /// Counts the changes of this page; the pages below it listen (a pushed
+  /// page is not rebuilt by this State's setState).
+  final _aenderung = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _aenderung.value++;
+  }
+
+  @override
+  void dispose() {
+    _aenderung.dispose();
+    super.dispose();
+  }
+
   bool offen = false;
   String? ersteEingabe; // when setting a new PIN: first entry
 
@@ -270,10 +289,29 @@ class _ElternPageState extends State<ElternPage> {
     }
   }
 
+  /// The classes on this device ("Meine Klassen").
+  List<KlassenEintrag> klassen = [];
+
+  /// The access the account opens with (see [Elternkonto.kontoZugang]).
+  ServerZugang? get kontoZugang =>
+      Elternkonto.kontoZugang(server, [for (final e in klassen) e.zugang]);
+
   Future<void> serverLaden() async {
     final z = await Inhalte.zugang();
-    if (mounted) setState(() => server = z);
+    var liste = <KlassenEintrag>[];
+    try {
+      liste = await Zugaenge.laden();
+    } catch (_) {
+      // no secure storage (tests, web): the single access above
+    }
+    if (mounted) {
+      setState(() {
+        server = z;
+        klassen = liste;
+      });
+    }
   }
+
 
   /// Address, user and password of the content server (class folder).
   Future<void> serverBearbeiten() async {
@@ -338,7 +376,9 @@ class _ElternPageState extends State<ElternPage> {
                       }
                       final alt = server;
                       await Inhalte.zugangSetzen(ServerZugang(
-                          adresse.text.trim(), benutzer.text.trim(), passwort.text));
+                          adresse.text.trim(),
+                          benutzer.text.trim(),
+                          passwort.text));
                       setDialog(() {
                         pruefe = true;
                         meldung = "Verbindung wird geprüft …";
@@ -347,8 +387,8 @@ class _ElternPageState extends State<ElternPage> {
                         await Inhalte.katalog();
                         await Inhalte.vorigeKlasseEntfernen(
                             alt,
-                            ServerZugang(adresse.text.trim(), benutzer.text.trim(),
-                                passwort.text));
+                            ServerZugang(adresse.text.trim(),
+                                benutzer.text.trim(), passwort.text));
                         await Inhalte.fremdeKlassenEntfernen();
                         if (context.mounted) {
                           Navigator.pop(context,
@@ -394,7 +434,8 @@ class _ElternPageState extends State<ElternPage> {
     }
     await serverLaden();
     if (ergebnis != null && ergebnis != "entfernen" && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ergebnis)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(ergebnis)));
     }
   }
 
@@ -403,28 +444,6 @@ class _ElternPageState extends State<ElternPage> {
   Future<void> verbindenAusfuehren(VerbindenCode code) async {
     final meldungen = ScaffoldMessenger.of(context);
     await serverLaden();
-    final alt = server;
-    if (alt != null && !Demo.istDemo(alt) && mounted) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text("Neuen Zugang eintragen?"),
-          content: Text("Auf diesem Gerät ist schon die Klasse „${alt.klasse}“ "
-              "eingetragen. Der neue Zugang ersetzt sie, ihre Listen werden "
-              "vom Gerät entfernt. Was dein Kind geübt hat (Lernstand, "
-              "Stempel, Sterne), bleibt."),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text("Abbrechen")),
-            FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text("Ersetzen")),
-          ],
-        ),
-      );
-      if (ok != true) return;
-    }
     meldungen.showSnackBar(const SnackBar(
         content: Text("Verbinde … die Inhalte werden geladen."),
         duration: Duration(seconds: 30)));
@@ -461,7 +480,9 @@ class _ElternPageState extends State<ElternPage> {
   /// a class the account on heftpilot.de, where the QR code comes from. The
   /// browser preview opens it in the browser (a new tab).
   Widget elternkonto() {
-    final konto = server == null ? null : Inhalte.kontoAdresse(server!.adresse);
+    final konto = kontoZugang == null
+        ? null
+        : Inhalte.kontoAdresse(kontoZugang!.adresse);
     if (!elternkontoInApp) {
       return ListTile(
         leading: const Icon(Icons.manage_accounts),
@@ -479,7 +500,8 @@ class _ElternPageState extends State<ElternPage> {
                     mode: LaunchMode.externalApplication);
                 if (!ok && mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text("Browser lässt sich nicht öffnen: $konto")));
+                      content:
+                          Text("Browser lässt sich nicht öffnen: $konto")));
                 }
               },
       );
@@ -501,7 +523,9 @@ class _ElternPageState extends State<ElternPage> {
     // from a link the area opens at once, before the access was read
     if (server == null) await serverLaden();
     if (!mounted) return;
-    final konto = server == null ? null : Inhalte.kontoAdresse(server!.adresse);
+    final konto = kontoZugang == null
+        ? null
+        : Inhalte.kontoAdresse(kontoZugang!.adresse);
     if (weiter != null && konto == null) {
       // a link without a class on this device: the account would not know us
       if (mounted) {
@@ -518,7 +542,7 @@ class _ElternPageState extends State<ElternPage> {
         settings: const RouteSettings(name: breitRoute),
         builder: (_) => ElternkontoSeite(
               start: Uri.parse(konto ?? Elternkonto.standardAdresse),
-              zugang: server,
+              zugang: kontoZugang,
               weiter: weiter,
               onVerbinden: (code) {
                 eigeneMeldung = true; // connecting brings its own message
@@ -636,7 +660,8 @@ class _ElternPageState extends State<ElternPage> {
                     decoration: const InputDecoration(
                         labelText: "Wie viele Wochen hintereinander?"),
                   ),
-                if (art == BelohnungsArt.karten || art == BelohnungsArt.serie ||
+                if (art == BelohnungsArt.karten ||
+                    art == BelohnungsArt.serie ||
                     art == BelohnungsArt.lernzeit)
                   const Padding(
                     padding: EdgeInsets.only(top: 6),
@@ -646,7 +671,8 @@ class _ElternPageState extends State<ElternPage> {
                 TextField(
                   controller: text,
                   decoration: const InputDecoration(
-                      labelText: "Belohnung", hintText: "z. B. Kino mit Papa 🎬"),
+                      labelText: "Belohnung",
+                      hintText: "z. B. Kino mit Papa 🎬"),
                 ),
               ],
             ),
@@ -663,7 +689,9 @@ class _ElternPageState extends State<ElternPage> {
                   return;
                 }
                 // a changed rule starts counting anew today
-                final gleich = alt != null && alt.art == art && alt.wert == n &&
+                final gleich = alt != null &&
+                    alt.art == art &&
+                    alt.wert == n &&
                     (art != BelohnungsArt.lernzeit || alt.wochen == w);
                 Navigator.pop(
                     context,
@@ -745,8 +773,8 @@ class _ElternPageState extends State<ElternPage> {
       if (ok != true) return;
       await Inhalte.demoEntfernen();
       await serverLaden();
-      meldungen.showSnackBar(
-          const SnackBar(content: Text("Demo-Klasse entfernt")));
+      meldungen
+          .showSnackBar(const SnackBar(content: Text("Demo-Klasse entfernt")));
       return;
     }
     meldungen.showSnackBar(
@@ -780,15 +808,50 @@ class _ElternPageState extends State<ElternPage> {
     return ListTile(
       leading: const Icon(Icons.bar_chart),
       title: const Text("Was wurde geübt"),
-      subtitle: Text(zusammen ??
-          "Wochen, Fächer, Hefte, Themen und schwierige Karten"),
+      subtitle: Text(
+          zusammen ?? "Wochen, Fächer, Hefte, Themen und schwierige Karten"),
       isThreeLine: zusammen != null,
       trailing: const Icon(Icons.chevron_right),
       onTap: () async {
-        await Navigator.of(context)
-            .push(textSeite(const StatistikPage()));
+        await Navigator.of(context).push(textSeite(const StatistikPage()));
         if (mounted) setState(() {}); // numbers after "Statistik löschen"
         statistikLaden();
+      },
+    );
+  }
+
+  /// The tile to "Meine Klassen": the active class and how many there are.
+  Widget meineKlassenKachel() {
+    final aktiv = server == null ? null : KlassenEintrag.kennungVon(server!);
+    final jetzt = [
+      for (final e in klassen)
+        if (e.kennung == aktiv) e
+    ];
+    final anzahl = klassen.length;
+    // parked classes with new contents (found by the hourly check)
+    final mitNeuem = [
+      for (final e in klassen)
+        if (e.neu && e.kennung != aktiv) e
+    ];
+    return ListTile(
+      key: const ValueKey("eltern-meine-klassen"),
+      leading: mitNeuem.isEmpty
+          ? const Icon(Icons.school)
+          : const Badge(
+              key: ValueKey("eltern-meine-klassen-neu"),
+              child: Icon(Icons.school)),
+      title: const Text("Meine Klassen"),
+      subtitle: Text(
+          "${jetzt.isEmpty ? "" : "Jetzt aktiv: ${klassenText(jetzt.first)} · "}"
+          "$anzahl ${anzahl == 1 ? "Klasse" : "Klassen"} – wechseln, "
+          "hinzufügen, entfernen"
+          "${mitNeuem.isEmpty ? "" : "\nNeues in ${mitNeuem.map(klassenText).join(", ")}"}"),
+      isThreeLine: mitNeuem.isNotEmpty,
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await Navigator.of(context).push(textSeite(
+            MeineKlassenSeite(onKonto: kontoOeffnen, onQr: qrVerbinden)));
+        await serverLaden();
       },
     );
   }
@@ -820,17 +883,16 @@ class _ElternPageState extends State<ElternPage> {
         trailing: const Icon(Icons.edit),
         onTap: serverBearbeiten,
       ),
-      ListTile(
-        leading: const Icon(Icons.science),
-        title: const Text("Demo-Klasse"),
-        subtitle: Text(Demo.istDemo(server)
-            ? "${Demo.hinweis} – eingetragen, tippen zum Entfernen"
-            : server == null
-                ? "${Demo.hinweis} – tippen zum Eintragen"
-                : "Nicht möglich, solange eine eigene Klasse eingetragen ist"),
-        enabled: server == null || Demo.istDemo(server),
-        onTap: server == null || Demo.istDemo(server) ? demoUmschalten : null,
-      ),
+      // with a class the demo class is part of "Meine Klassen"
+      if (klassen.isEmpty)
+        ListTile(
+          leading: const Icon(Icons.science),
+          title: const Text("Demo-Klasse"),
+          subtitle: Text(Demo.istDemo(server)
+              ? "${Demo.hinweis} – eingetragen, tippen zum Entfernen"
+              : "${Demo.hinweis} – tippen zum Eintragen"),
+          onTap: demoUmschalten,
+        ),
       ListTile(
         leading: const Icon(Icons.school),
         title: const Text("Fächer"),
@@ -838,46 +900,39 @@ class _ElternPageState extends State<ElternPage> {
         enabled: server != null,
         onTap: server == null
             ? null
-            : () => Navigator.of(context).push(
-                textSeite(const FaecherPage())),
+            : () => Navigator.of(context).push(textSeite(const FaecherPage())),
       ),
       const Divider(),
     ];
   }
 
-  Widget inhalt() {
-    final theme = Theme.of(context);
-    // set up first: without a class there is nothing to see in the statistics
-    final ohneKlasse = server == null;
-    return ListView(
-      padding: const EdgeInsets.all(8),
-      children: [
-        // the account first, right after the PIN: the main way to add content
-        Card(
-          color: theme.colorScheme.primaryContainer,
-          margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-          clipBehavior: Clip.antiAlias,
-          child: elternkonto(),
-        ),
-        if (probeAnzahl > 0)
-          ListTile(
-            leading: const Icon(Icons.science),
-            title: const Text("Entwürfe ausprobieren"),
-            subtitle: Text(probeAnzahl == 1
-                ? "1 Entwurf auf diesem Gerät – nur hier sichtbar"
-                : "$probeAnzahl Entwürfe auf diesem Gerät – nur hier sichtbar"),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () async {
-              await Navigator.of(context)
-                  .push(textSeite(ProbeSeite(zugang: server)));
-              await probeZaehlen();
-            },
-          ),
-        if (ohneKlasse) ...klasseAbschnitt(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          child: Text("Fortschritt", style: theme.textTheme.titleMedium),
-        ),
+  /// A line of the main page that opens a page of its own; [kinder] builds
+  /// the page (read again whenever this page calls setState).
+  Widget untermenue({
+    required String schluessel,
+    required IconData icon,
+    required String titel,
+    required String info,
+    bool dreizeilig = false,
+    required List<Widget> Function(BuildContext) kinder,
+    VoidCallback? danach,
+  }) {
+    return ListTile(
+      key: ValueKey(schluessel),
+      leading: Icon(icon),
+      title: Text(titel),
+      subtitle: Text(info),
+      isThreeLine: dreizeilig,
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await Navigator.of(context).push(textSeite(_Unterseite(
+            titel: titel, aenderung: _aenderung, kinder: kinder)));
+        danach?.call();
+      },
+    );
+  }
+
+  List<Widget> fortschrittSeite(BuildContext context) => [
         fortschrittKarte(),
         ListTile(
           leading: const Icon(Icons.insights),
@@ -895,12 +950,11 @@ class _ElternPageState extends State<ElternPage> {
               ? "Noch keine Kapitel geschafft"
               : "Zuletzt: ${Reise.stempel.last.stadt} – ${Reise.stempel.last.kapitel}"),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-          child: Text("Belohnungen", style: theme.textTheme.titleMedium),
-        ),
+      ];
+
+  List<Widget> belohnungenSeite(BuildContext context) => [
         const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
           child: Text(
               "Für Stempel, Lernzeit je Woche, Karten neu sicher oder eine "
               "Serie von Tagen mit dem Tagesziel gibt es eine Belohnung von "
@@ -937,7 +991,9 @@ class _ElternPageState extends State<ElternPage> {
                         borderRadius: BorderRadius.circular(3)),
                     const SizedBox(height: 2),
                     Text(erreicht
-                        ? (b.eingeloest ? "eingelöst" : "erreicht – noch einlösen")
+                        ? (b.eingeloest
+                            ? "eingelöst"
+                            : "erreicht – noch einlösen")
                         : st.noch),
                   ],
                 ],
@@ -995,16 +1051,15 @@ class _ElternPageState extends State<ElternPage> {
               ),
           ],
         ),
-        const Divider(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          child: Text("Üben", style: theme.textTheme.titleMedium),
-        ),
+      ];
+
+  List<Widget> uebenSeite(BuildContext context) => [
         ListTile(
           leading: const Icon(Icons.flag),
           title: const Text("Tagesziel"),
           subtitle: Text("${Runden.tagesziel} Runden am Tag"),
-          trailing: _zaehler(Runden.tagesziel, (n) => Runden.tageszielSetzen(n)),
+          trailing:
+              _zaehler(Runden.tagesziel, (n) => Runden.tageszielSetzen(n)),
         ),
         ListTile(
           leading: const Icon(Icons.event_note),
@@ -1062,7 +1117,7 @@ class _ElternPageState extends State<ElternPage> {
             await Lernhilfe.setzen(value);
             await Vorlesen.tempoLaden(); // picks up the reading switches
             if (mounted) setState(() {});
-            if (mounted) HeftpilotApp.of(context)?.neuZeichnen();
+            if (mounted) HeftpilotApp.of(this.context)?.neuZeichnen();
           },
         ),
         SwitchListTile(
@@ -1077,12 +1132,9 @@ class _ElternPageState extends State<ElternPage> {
             if (mounted) setState(() {});
           },
         ),
-        const Divider(),
-        if (!ohneKlasse) ...klasseAbschnitt(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          child: Text("Hilfe", style: theme.textTheme.titleMedium),
-        ),
+      ];
+
+  List<Widget> hilfeSicherheitSeite(BuildContext context) => [
         ListTile(
           leading: const Icon(Icons.bug_report),
           title: const Text("Problem melden"),
@@ -1092,20 +1144,17 @@ class _ElternPageState extends State<ElternPage> {
               : "$fehlerAnzahl gemerkt – ansehen und teilen"),
           trailing: const Icon(Icons.chevron_right),
           onTap: () async {
-            await Navigator.of(context).push(
-                textSeite(const ProblemMeldenPage()));
+            await Navigator.of(context)
+                .push(textSeite(const ProblemMeldenPage()));
             fehlerAnzahlLaden();
           },
         ),
         const Divider(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          child: Text("Sicherheit", style: theme.textTheme.titleMedium),
-        ),
         ListTile(
           leading: const Icon(Icons.password),
           title: const Text("PIN ändern"),
           onTap: () => setState(() {
+            Navigator.pop(context); // the page of this list first
             // the old PIN is replaced only when the new one is confirmed
             pinAendern = true;
             offen = false;
@@ -1113,9 +1162,103 @@ class _ElternPageState extends State<ElternPage> {
             fehler = "";
           }),
         ),
+      ];
+
+  String belohnungenInfo() {
+    final n = Reise.belohnungen.length;
+    if (n == 0) return "Noch keine – für Stempel, Lernzeit, Karten oder Serien";
+    final offen = [
+      for (final s in belohnungsStaende)
+        if (s.erreicht && !s.belohnung.eingeloest) s
+    ].length;
+    return "$n ${n == 1 ? "Belohnung" : "Belohnungen"}"
+        "${offen > 0 ? " · $offen noch einzulösen" : ""}";
+  }
+
+  String fortschrittInfo() {
+    final d = statistik;
+    if (d == null) return "Wochen, Fächer, Hefte, Themen, Runden, Reisepass";
+    final w = d.wochenListe.first;
+    final b = d.bilanz;
+    return "Diese Woche: ${w.tage} ${w.tage == 1 ? "Übungstag" : "Übungstage"}"
+        " · ${b.sicher} von ${b.gesamt} Karten sicher";
+  }
+
+  Widget inhalt() {
+    // set up first: without a class there is nothing to see in the statistics
+    final ohneKlasse = server == null;
+    return ListView(
+      padding: const EdgeInsets.all(8),
+      children: [
+        // the account first, right after the PIN: the main way to add content
+        Card(
+          color: Theme.of(context).colorScheme.primaryContainer,
+          margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+          clipBehavior: Clip.antiAlias,
+          child: elternkonto(),
+        ),
+        if (probeAnzahl > 0)
+          ListTile(
+            leading: const Icon(Icons.science),
+            title: const Text("Entwürfe ausprobieren"),
+            subtitle: Text(probeAnzahl == 1
+                ? "1 Entwurf auf diesem Gerät – nur hier sichtbar"
+                : "$probeAnzahl Entwürfe auf diesem Gerät – nur hier sichtbar"),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              await Navigator.of(context)
+                  .push(textSeite(ProbeSeite(zugang: server)));
+              await probeZaehlen();
+            },
+          ),
+        if (klassen.isNotEmpty) meineKlassenKachel(),
+        if (ohneKlasse) ...klasseAbschnitt(),
+        untermenue(
+          schluessel: "eltern-fortschritt",
+          icon: Icons.bar_chart,
+          titel: "Fortschritt",
+          info: fortschrittInfo(),
+          kinder: fortschrittSeite,
+          danach: statistikLaden,
+        ),
+        untermenue(
+          schluessel: "eltern-belohnungen",
+          icon: Icons.emoji_events,
+          titel: "Belohnungen",
+          info: belohnungenInfo(),
+          kinder: belohnungenSeite,
+        ),
+        untermenue(
+          schluessel: "eltern-ueben",
+          icon: Icons.flag,
+          titel: "Üben",
+          info: "${Runden.tagesziel} Runden am Tag · Runde "
+              "${Wortkasten.rundenGroesse <= Runden.kurzeRunde ? "kurz" : "normal"}"
+              " · Lernhilfe ${Lernhilfe.aktiv ? "an" : "aus"}",
+          kinder: uebenSeite,
+        ),
+        if (!ohneKlasse)
+          untermenue(
+            schluessel: "eltern-inhalte",
+            icon: Icons.dns,
+            titel: "Inhalte und Fächer",
+            info: "QR-Code, Server von Hand, Fächer der Klasse",
+            kinder: (context) => klasseAbschnitt(),
+          ),
+        untermenue(
+          schluessel: "eltern-hilfe",
+          icon: Icons.bug_report,
+          titel: "Hilfe und Sicherheit",
+          info: fehlerAnzahl == 0
+              ? "Problem melden, PIN ändern"
+              : "Problem melden ($fehlerAnzahl gemerkt), PIN ändern",
+          kinder: hilfeSicherheitSeite,
+          danach: fehlerAnzahlLaden,
+        ),
       ],
     );
   }
+
 
   /// The parents tick the lists of their own weekly plan; the order of
   /// ticking is the order of the plan.
@@ -1178,4 +1321,24 @@ class _ElternPageState extends State<ElternPage> {
       body: offen ? inhalt() : pinAbfrage(),
     );
   }
+}
+
+/// A page below the parents' area ("Fortschritt", "Üben" …): its list is built
+/// again whenever the parents' area changes.
+class _Unterseite extends StatelessWidget {
+  final String titel;
+  final ValueListenable<int> aenderung;
+  final List<Widget> Function(BuildContext) kinder;
+  const _Unterseite(
+      {required this.titel, required this.aenderung, required this.kinder});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(titel)),
+        body: ValueListenableBuilder<int>(
+          valueListenable: aenderung,
+          builder: (context, _, __) => ListView(
+              padding: const EdgeInsets.all(8), children: kinder(context)),
+        ),
+      );
 }

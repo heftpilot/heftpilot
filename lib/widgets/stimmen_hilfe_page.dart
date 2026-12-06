@@ -9,10 +9,13 @@ class StimmenHilfePage extends StatelessWidget {
 
   static const _android = [
     "Öffne die Einstellungen des Handys.",
-    "Samsung: „Allgemeine Verwaltung“ → „Text-in-Sprache“. "
-        "Andere Handys: „System“ → „Sprachen und Eingabe“ → „Sprachausgabe“.",
-    "Wähle als bevorzugte Engine „Sprachausgabe von Google“ "
-        "(fehlt sie: im Play Store „Speech Services by Google“ installieren).",
+    "Samsung: „Eingabehilfe“ → „TalkBack“ → „Einstellungen“ → "
+        "„Text-zu-Sprache“ (TalkBack selbst bleibt aus). "
+        "Andere Handys: „System“ → „Sprachen und Eingabe“ → „Text-zu-Sprache“ "
+        "bzw. „Sprachausgabe“.",
+    "Wähle als „Bevorzugte Engine“ „Spracherkennung und -Synthese von "
+        "Google“ (fehlt sie: im Play Store „Spracherkennung und -synthese von "
+        "Google“ installieren, englisch „Speech Services by Google“).",
     "Tippe auf das Zahnrad neben der Engine → „Sprachdaten installieren“.",
     "Lade „Deutsch (Deutschland)“ und „Englisch (Vereinigtes Königreich)“ "
         "herunter – am besten im WLAN.",
@@ -21,8 +24,9 @@ class StimmenHilfePage extends StatelessWidget {
   ];
 
   static const _ios = [
-    "Öffne Einstellungen → „Bedienungshilfen“ → „Gesprochene Inhalte“ → "
-        "„Stimmen“.",
+    "Öffne die Einstellungen des iPhones → „Bedienungshilfen“ → „Lesen & "
+        "Sprechen“ → „Stimmen“. (Auf älterem iOS heißt der Eintrag "
+        "„Gesprochene Inhalte“.)",
     "Tippe auf „Deutsch“ und lade eine Stimme mit „(Premium)“ oder "
         "„(Erweitert)“, z. B. „Anna (Premium)“ – am besten im WLAN.",
     "Dasselbe für „Englisch“ → „Englisch (Vereinigtes Königreich)“, "

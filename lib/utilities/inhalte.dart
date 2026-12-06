@@ -3,12 +3,13 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:heftpilot/utilities/wochenplan.dart';
 import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/gliederung.dart';
 import 'package:heftpilot/utilities/demo.dart';
+import 'package:heftpilot/utilities/medien.dart';
 import 'package:heftpilot/utilities/verbinden.dart';
+import 'package:heftpilot/utilities/zugaenge.dart';
 import 'package:heftpilot/daten/paket_zip.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -121,8 +122,15 @@ class Katalog {
   /// Address for problem reports (the one of the imprint); null when the
   /// server does not say or it does not look like a mail address.
   final String? kontakt;
+
+  /// Name of the class as the server shows it, until when a test class
+  /// is valid (ISO date) and where the contents come from; all null for
+  /// catalogues built before the server said so.
+  final String? anzeige;
+  final String? gueltigBis;
+  final String? quelltext;
   const Katalog(this.format, this.jahrgang, this.hervorgehoben, this.pakete,
-      {this.kontakt});
+      {this.kontakt, this.anzeige, this.gueltigBis, this.quelltext});
 
   factory Katalog.fromJson(Map<String, dynamic> j) {
     final format = (j['format'] as num?)?.toInt() ?? 1;
@@ -149,8 +157,14 @@ class Katalog {
           Paket.fromJson(Map<String, dynamic>.from(p as Map), format: format),
       ],
       kontakt: Inhalte.mailAdresse(j['kontakt']),
+      anzeige: _text(j['anzeige']),
+      gueltigBis: _text(j['gueltig_bis']),
+      quelltext: _text(j['quelltext']),
     );
   }
+
+  static String? _text(Object? o) =>
+      o is String && o.trim().isNotEmpty ? o.trim() : null;
 }
 
 /// Problems the parents' area and the start page explain in plain words.
@@ -204,49 +218,32 @@ class Verbunden {
 }
 
 class Inhalte {
-  static const _sicher = FlutterSecureStorage();
-
   /// Replaceable in tests (package:http/testing.dart MockClient).
   static http.Client client = http.Client();
 
   /// Replaceable in tests (secure storage needs a device).
   static ServerZugang? Function()? zugangFuerTests;
 
-  static ServerZugang? _zugang;
-
+  /// The access of the active class (see `zugaenge.dart`: the list of the
+  /// classes on this device, one of them active); null without a class.
   static Future<ServerZugang?> zugang() async {
     if (zugangFuerTests != null) return zugangFuerTests!();
-    if (_zugang != null) return _zugang;
-    final adresse = await _sicher.read(key: 'server_adresse');
-    if (adresse == null || adresse.isEmpty) return null;
-    _zugang = ServerZugang(
-      adresse,
-      await _sicher.read(key: 'server_benutzer') ?? '',
-      await _sicher.read(key: 'server_passwort') ?? '',
-    );
-    return _zugang;
+    return (await Zugaenge.aktiv())?.zugang;
   }
 
   /// Replaceable in tests (secure storage needs a device): called instead of
   /// writing the access.
   static Future<void> Function(ServerZugang?)? zugangSetzenFuerTests;
 
+  /// Sets the access of the active class: another class replaces the active
+  /// entry, the same class renews it, null takes the active entry out.
+  /// Entries of other classes stay.
   static Future<void> zugangSetzen(ServerZugang? z) async {
     if (zugangSetzenFuerTests != null) {
       await zugangSetzenFuerTests!(z);
-      _zugang = z;
       return;
     }
-    if (z == null) {
-      for (final k in ['server_adresse', 'server_benutzer', 'server_passwort']) {
-        await _sicher.delete(key: k);
-      }
-    } else {
-      await _sicher.write(key: 'server_adresse', value: z.adresse.trim());
-      await _sicher.write(key: 'server_benutzer', value: z.benutzer.trim());
-      await _sicher.write(key: 'server_passwort', value: z.passwort);
-    }
-    _zugang = z;
+    await Zugaenge.aktivenErsetzen(z);
   }
 
   // ------------------------------------------------------------ demo class
@@ -258,6 +255,17 @@ class Inhalte {
   /// access is taken back and the error is thrown, so the button can be
   /// tried again.
   static Future<int> demoEintragen() async {
+    if (!_einzelzugang) {
+      // the demo class is an entry like the others: added, or switched to
+      final r = await _eintragenUndAktivieren(Demo.zugang);
+      if (r.fehler != null) {
+        // a new entry that could not be provided is taken back, so the
+        // button can be tried again
+        if (!r.erneuert) await Zugaenge.entfernen(r.kennung);
+        throw r.fehler!;
+      }
+      return r.anzahl;
+    }
     final vorher = await zugang();
     if (vorher != null && !Demo.istDemo(vorher)) {
       throw const InhalteFehler('Es ist schon eine eigene Klasse eingetragen. '
@@ -280,6 +288,49 @@ class Inhalte {
     }
   }
 
+  /// Tests with [zugangFuerTests] / [zugangSetzenFuerTests] have one access
+  /// and no list of classes (the secure storage needs a device).
+  static bool get _einzelzugang =>
+      zugangFuerTests != null || zugangSetzenFuerTests != null;
+
+  /// Adds the class to the list of accesses and makes it the active one:
+  /// as the first class, or the same class again, its contents are loaded
+  /// in place; as another class, [klasseWechseln] provides it first and then
+  /// swaps (the class before is parked). A failure is in `fehler`; the entry
+  /// stays (`erneuert` tells whether it was there before).
+  static Future<
+          ({String kennung, bool erneuert, int anzahl, InhalteFehler? fehler})>
+      _eintragenUndAktivieren(ServerZugang z, {String geraet = ''}) async {
+    final vorher = await Zugaenge.aktiv();
+    final r = await Zugaenge.hinzufuegen(z,
+        geraet: geraet, aktivSetzen: vorher == null);
+    final kennung = r.eintrag.kennung;
+    var anzahl = 0;
+    try {
+      if (vorher == null || vorher.kennung == kennung) {
+        if (vorher == null) await fremdeKlassenEntfernen();
+        final katalog = await katalogLesen();
+        final ab = await abgewaehlt();
+        for (final p in katalog.pakete) {
+          if (!ab.contains(p.id)) anzahl += await laden(p);
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList('inhalte_neu', []);
+      } else {
+        await klasseWechseln(kennung);
+        anzahl = (await Ablage.listen()).length;
+      }
+    } on InhalteFehler catch (f) {
+      return (kennung: kennung, erneuert: r.erneuert, anzahl: 0, fehler: f);
+    }
+    return (
+      kennung: kennung,
+      erneuert: r.erneuert,
+      anzahl: anzahl,
+      fehler: null
+    );
+  }
+
   /// Takes the demo class away again: its access and its lists. Classes of
   /// their own and what the child achieved (progress, stamps, stars) stay.
   static Future<void> demoEntfernen() async {
@@ -291,10 +342,41 @@ class Inhalte {
   /// came from the class (lists, outline, highlights). Lists imported by
   /// hand and what the child achieved (progress, stamps, stars) stay.
   static Future<void> klasseAbmelden() async {
-    final z = await zugang();
-    await zugangSetzen(null);
-    if (z != null) await klasseDatenEntfernen(z.klasse);
-    await Ablage.hervorhebungenErsetzen(const []);
+    if (_einzelzugang) {
+      final z = await zugang();
+      await zugangSetzen(null);
+      if (z != null) await klasseDatenEntfernen(z.klasse);
+      await Ablage.hervorhebungenErsetzen(const []);
+      return;
+    }
+    final jetzt = await Zugaenge.aktiv();
+    if (jetzt == null) return;
+    final andere = [
+      for (final e in await Zugaenge.laden())
+        if (e.kennung != jetzt.kennung) e
+    ];
+    if (andere.isNotEmpty) {
+      // another class takes over (provided first); if that is not possible
+      // now, the entry goes anyway and the next one is loaded from the
+      // start page
+      try {
+        await klasseWechseln(andere.first.kennung);
+      } on InhalteFehler {
+        await klasseDatenEntfernen(jetzt.zugang.klasse);
+        await Ablage.hervorhebungenErsetzen(const []);
+      }
+    } else {
+      await klasseDatenEntfernen(jetzt.zugang.klasse);
+      await Ablage.hervorhebungenErsetzen(const []);
+    }
+    await Zugaenge.entfernen(jetzt.kennung);
+    await paketCacheLoeschen(jetzt.zugang.klasse);
+  }
+
+  /// Deletes the cached ZIPs of a class (it was taken out).
+  static Future<void> paketCacheLoeschen(String klasse) async {
+    final ordner = (await paketDatei(klasse, 'x')).parent;
+    if (await ordner.exists()) await ordner.delete(recursive: true);
   }
 
   /// The lists of the demo class and what the app remembers of its packages
@@ -353,12 +435,31 @@ class Inhalte {
   /// access is good, and the contents can be loaded from "Inhalte" later
   /// ([Verbunden.ladefehler] says why not).
   static Future<Verbunden> verbinden(VerbindenCode v) async {
+    // the code is used up by the first try: refuse before, not after
+    if (!_einzelzugang && (await Zugaenge.laden()).length >= Zugaenge.hoechstens) {
+      throw const InhalteFehler('Mehr als ${Zugaenge.hoechstens} Klassen gehen '
+          'nicht. Bitte erst eine entfernen.');
+    }
     final http.Response antwort;
+    // the access of the class active now proves that the same person
+    // connects another class (then no mail code is needed for the website)
+    final aktiv =
+        _einzelzugang ? await zugang() : (await Zugaenge.aktiv())?.zugang;
+    final bisher = aktiv != null &&
+            !Demo.istDemo(aktiv) &&
+            Uri.tryParse(aktiv.adresse.trim())?.host == v.server.host
+        ? {
+            'klasse': aktiv.klasse,
+            'benutzer': aktiv.benutzer,
+            'passwort': aktiv.passwort,
+          }
+        : null;
     try {
       antwort = await client
           .post(v.adresse,
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'code': v.code}))
+              body: jsonEncode(
+                  {'code': v.code, if (bisher != null) 'bisher': bisher}))
           .timeout(const Duration(seconds: 30));
     } on SocketException {
       throw await _keineVerbindung(v.adresse);
@@ -391,8 +492,12 @@ class Inhalte {
         adresse!.host != v.server.host) {
       throw const InhalteFehler('Die Antwort des Servers passt nicht.');
     }
-    final vorher = await zugang();
     final neu = ServerZugang(a.server.trim(), a.benutzer, a.passwort);
+    if (!_einzelzugang) {
+      final r = await _eintragenUndAktivieren(neu, geraet: a.geraet);
+      return Verbunden(a.klasse, a.geraet, r.anzahl, r.fehler?.text);
+    }
+    final vorher = await zugang();
     await zugangSetzen(neu);
     // another class than before (the demo class too): its lists go, the
     // new class' own come
@@ -496,6 +601,7 @@ class Inhalte {
       // taken away on the server (family removed, account deleted); one
       // that has not just got the first entry wrong.
       final schonGeladen = (await Ablage.listen()).any((l) => l.klasse == z.klasse);
+      if (schonGeladen) await _sperreMerken(z, true);
       throw InhalteFehler(schonGeladen ? zugangVorbei : zugangFalsch);
     }
     if (antwort.statusCode == 404) {
@@ -504,7 +610,27 @@ class Inhalte {
     if (antwort.statusCode != 200) {
       throw InhalteFehler('Fehler vom Server (${antwort.statusCode}).');
     }
+    await _sperreMerken(z, false);
     return antwort;
+  }
+
+  /// Remembers in the entry of the class that the server refuses its access
+  /// (401 for one that worked) or accepts it again; only a change is
+  /// written.
+  static Future<void> _sperreMerken(ServerZugang z, bool gesperrt) async {
+    if (_einzelzugang) return;
+    try {
+      await Zugaenge.aendern(KlassenEintrag.kennungVon(z), (e) {
+        if (gesperrt) {
+          return e.gesperrtSeit == null
+              ? e.kopie(gesperrtSeit: DateTime.now())
+              : e;
+        }
+        return e.gesperrtSeit == null ? e : e.kopie(entsperren: true);
+      });
+    } catch (_) {
+      // the storage is a nicety here: the error text is what counts
+    }
   }
 
   /// The catalogue as the server has it. Every successful fetch also takes
@@ -512,18 +638,31 @@ class Inhalte {
   static Future<Katalog> katalogLesen() async {
     final z = await zugang();
     if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    final katalog = await _katalogHolen(z);
+    await abgleichen(katalog);
+    await _nameMerken(z, katalog);
+    return katalog;
+  }
+
+  /// The name the server gives the class goes into its entry (shown on the
+  /// start page and in the list of classes).
+  static Future<void> _nameMerken(ServerZugang z, Katalog k) async {
+    if (_einzelzugang || k.anzeige == null) return;
+    await Zugaenge.aendern(KlassenEintrag.kennungVon(z),
+        (e) => e.name == k.anzeige ? e : e.kopie(name: k.anzeige));
+  }
+
+  /// The catalogue of any class with its access; nothing is taken over.
+  static Future<Katalog> _katalogHolen(ServerZugang z) async {
     final antwort = await _holen(z, 'katalog.json');
-    final Katalog katalog;
     try {
-      katalog = Katalog.fromJson(
+      return Katalog.fromJson(
           jsonDecode(utf8.decode(antwort.bodyBytes)) as Map<String, dynamic>);
     } catch (_) {
       // also a TypeError from a field of the wrong type (an Error, not an
       // Exception)
       throw const InhalteFehler('Der Katalog des Servers ist nicht lesbar.');
     }
-    await abgleichen(katalog);
-    return katalog;
   }
 
   static Future<List<Paket>> katalog() async => (await katalogLesen()).pakete;
@@ -661,40 +800,143 @@ class Inhalte {
 
   /// Downloads a package, checks it and replaces its lists. Progress in the
   /// Wortkasten and stamps stay: both hang on the stable keys of the cards.
+  /// The ZIP is also kept in the cache of its class (see [paketDatei]), so a
+  /// parked class can be switched back to without the server.
   static Future<int> laden(Paket p) async {
     final z = await zugang();
     if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    final datei = await paketBereitstellen(z, p, nurNeu: true);
+    return _einspielen(z.klasse, p, datei);
+  }
+
+  /// Where the ZIP of a package of a class is kept while the class is
+  /// parked: `<documents>/heftpilot_pakete/<klasse>/<id>.zip`.
+  static Future<File> paketDatei(String klasse, String paketId) async {
+    final doc = await getApplicationDocumentsDirectory();
+    return File('${doc.path}/heftpilot_pakete/$klasse/$paketId.zip');
+  }
+
+  /// The ZIP of [p] in the cache of its class: taken from there when it is
+  /// the version (checksum) the catalogue names, otherwise downloaded with
+  /// [z] and checked. With [nurNeu] the cache is not used (a fresh download
+  /// replaces it).
+  static Future<File> paketBereitstellen(ServerZugang z, Paket p,
+      {bool nurNeu = false}) async {
+    final ziel = await paketDatei(z.klasse, p.id);
+    if (!nurNeu && p.sha256.isNotEmpty && await ziel.exists()) {
+      if (sha256.convert(await ziel.readAsBytes()).toString() == p.sha256) {
+        return ziel;
+      }
+    }
     final antwort = await _holen(z, p.datei);
     final bytes = antwort.bodyBytes;
     if (p.sha256.isNotEmpty && sha256.convert(bytes).toString() != p.sha256) {
       throw const InhalteFehler(
           'Das Paket ist beim Laden beschädigt worden – bitte noch einmal.');
     }
-    final tmp = await getTemporaryDirectory();
-    final datei = File('${tmp.path}/paket_${p.id}.zip');
-    await datei.writeAsBytes(bytes);
+    await ziel.parent.create(recursive: true);
+    await ziel.writeAsBytes(bytes);
+    return ziel;
+  }
+
+  /// Puts the lists of a ZIP into the database (new lists in, old ones of
+  /// the package out, in one transaction: if the import breaks off, the old
+  /// lists stay) and remembers the version.
+  static Future<int> _einspielen(String klasse, Paket p, File datei) async {
+    final int anzahl;
     try {
-      // new lists in, old ones of the package out, in one transaction: if
-      // the import breaks off, the old lists stay
-      final int anzahl;
-      try {
-        anzahl = await PaketZip.laden(datei,
-            paket: p.id,
-            klasse: z.klasse,
-            gliederung: p.format >= 2 ? p.gliederung : null);
-      } on Exception catch (e) {
-        throw InhalteFehler('Das Paket „${p.titel}“ ließ sich nicht laden: $e');
-      }
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('paket_${p.id}', p.version);
-      await _titelMerken(p.id);
-      if (p.format >= 2) await prefs.setBool('format2_${p.id}', true);
-      await prefs.setStringList('inhalte_neu',
-          (prefs.getStringList('inhalte_neu') ?? [])..remove(p.id));
-      return anzahl;
-    } finally {
-      if (await datei.exists()) await datei.delete();
+      anzahl = await PaketZip.laden(datei,
+          paket: p.id,
+          klasse: klasse,
+          gliederung: p.format >= 2 ? p.gliederung : null);
+    } on Exception catch (e) {
+      throw InhalteFehler('Das Paket „${p.titel}“ ließ sich nicht laden: $e');
     }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('paket_${p.id}', p.version);
+    await _titelMerken(p.id);
+    if (p.format >= 2) await prefs.setBool('format2_${p.id}', true);
+    await prefs.setStringList('inhalte_neu',
+        (prefs.getStringList('inhalte_neu') ?? [])..remove(p.id));
+    return anzahl;
+  }
+
+  // ------------------------------------------------------ class switch
+
+  /// Switches the active class: "provide first, then swap". First the
+  /// packages of the target class are on the device (cache or server); if
+  /// that fails nothing has changed. Then the state of the active class is
+  /// parked in its entry (switched-off packages, hidden books), its lists
+  /// go, and the lists of the target come, with its parked state restored.
+  /// Progress, stamps and stars stay (keys carry the class).
+  static Future<void> klasseWechseln(String kennung) async {
+    final ziel = await Zugaenge.eintrag(kennung);
+    if (ziel == null) throw const InhalteFehler('Diese Klasse gibt es nicht.');
+    final jetzt = await Zugaenge.aktiv();
+    if (jetzt != null && jetzt.kennung == kennung) return;
+
+    // 1. provide: catalogue and packages of the target
+    final katalog = await _katalogHolen(ziel.zugang);
+    final dateien = <Paket, File>{};
+    final ab = ziel.abgewaehlt.toSet();
+    for (final p in katalog.pakete) {
+      if (ab.contains(p.id)) continue;
+      dateien[p] = await paketBereitstellen(ziel.zugang, p);
+    }
+
+    // 2. park the active class: its state goes into its entry, its ZIPs
+    // are in the cache (missing ones are fetched, best effort)
+    final prefs = await SharedPreferences.getInstance();
+    if (jetzt != null) {
+      final abgewaehlt = (prefs.getStringList('faecher_abgewaehlt') ?? []);
+      final ausgeblendet = (await Ablage.ausgeblendet()).toList();
+      await Zugaenge.aendern(
+          jetzt.kennung,
+          (e) => e.kopie(
+              abgewaehlt: abgewaehlt, ausgeblendet: ausgeblendet, neu: false));
+      try {
+        final k = await _katalogHolen(jetzt.zugang);
+        for (final p in k.pakete) {
+          if (!abgewaehlt.contains(p.id)) {
+            await paketBereitstellen(jetzt.zugang, p);
+          }
+        }
+      } on InhalteFehler {
+        // offline: the package is fetched when the class is switched back to
+      }
+      await klasseDatenEntfernen(jetzt.zugang.klasse);
+    }
+
+    // 3. clear what belongs to no class: drafts being tried out, media
+    // (kept by package id, the ZIPs bring them again), highlights
+    for (final pk in {
+      for (final l in await Ablage.probeListen())
+        if (l.paket != null) l.paket!
+    }) {
+      await Ablage.paketEntfernen(pk);
+    }
+    await prefs.remove('probe_eintraege');
+    final medien = await Medien.ordner();
+    if (await medien.exists()) await medien.delete(recursive: true);
+    await Ablage.hervorhebungenErsetzen(const []);
+
+    // 4. swap: the target becomes active, its lists come, its state returns
+    await Zugaenge.aktivSetzen(kennung);
+    await Zugaenge.aendern(kennung, (e) => e.kopie(neu: false));
+    await klasseDatenEntfernen(ziel.zugang.klasse);
+    for (final e in dateien.entries) {
+      await _einspielen(ziel.zugang.klasse, e.key, e.value);
+    }
+    await prefs.setStringList('faecher_abgewaehlt', ziel.abgewaehlt);
+    for (final h in ziel.ausgeblendet) {
+      final i = h.lastIndexOf('|');
+      final nr = i < 0 ? null : int.tryParse(h.substring(i + 1));
+      if (nr != null) await Ablage.heftAusblenden(h.substring(0, i), nr, true);
+    }
+    await abgleichen(katalog);
+    await _nameMerken(ziel.zugang, katalog);
+    await prefs.setStringList('inhalte_neu', []);
+    await prefs.remove('inhalte_geprueft');
   }
 
   // ------------------------------------------------------ browser preview
@@ -811,6 +1053,62 @@ class Inhalte {
     await prefs.setString('inhalte_geprueft', nun.toIso8601String());
     await prefs.setStringList('inhalte_neu', neu.map((p) => p.id).toList());
     return neu;
+  }
+
+  /// Whether the catalogue has contents of the parked class [e] that its
+  /// cache does not hold: a package (not switched off) without a cached ZIP
+  /// or with another checksum. Without checksums (old servers) only a
+  /// missing ZIP counts.
+  static Future<bool> geparktHatNeues(KlassenEintrag e, Katalog k) async {
+    final ab = e.abgewaehlt.toSet();
+    for (final p in k.pakete) {
+      if (ab.contains(p.id)) continue;
+      final datei = await paketDatei(e.zugang.klasse, p.id);
+      if (!await datei.exists()) return true;
+      if (p.sha256.isNotEmpty &&
+          sha256.convert(await datei.readAsBytes()).toString() != p.sha256) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The hourly check also looks at the parked classes: each one that has
+  /// new contents gets the mark `neu` in its entry (the dot in "Meine
+  /// Klassen"). A class the server does not answer for stays as it is (a
+  /// 401 marks the access as expired on the way). Returns whether a mark
+  /// changed.
+  static Future<bool> geparkteKlassenPruefen({DateTime? jetzt}) async {
+    if (_einzelzugang) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final nun = jetzt ?? DateTime.now();
+    final zuletzt = DateTime.tryParse(prefs.getString('klassen_geprueft') ?? '');
+    if (zuletzt != null && nun.difference(zuletzt) < pruefAbstand) return false;
+    final aktiv = await Zugaenge.aktiv();
+    var geaendert = false;
+    var geprueft = false;
+    for (final e in await Zugaenge.laden()) {
+      if (aktiv != null && e.kennung == aktiv.kennung) continue;
+      if (Demo.istDemo(e.zugang)) continue;
+      try {
+        final k = await _katalogHolen(e.zugang);
+        geprueft = true;
+        final hat = await geparktHatNeues(e, k);
+        final name = k.anzeige;
+        if (hat != e.neu || (name != null && name != e.name)) {
+          await Zugaenge.aendern(
+              e.kennung,
+              (x) => x.kopie(
+                  neu: hat, name: name != null && name.isNotEmpty ? name : null));
+          geaendert = geaendert || hat != e.neu;
+        }
+      } on InhalteFehler {
+        // offline or refused: the mark stays, next time again
+      }
+    }
+    // checked once at least (offline for all: ask again soon)
+    if (geprueft) await prefs.setString('klassen_geprueft', nun.toIso8601String());
+    return geaendert;
   }
 
   /// Pulled down on the start page: asks the server now, not only every

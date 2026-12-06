@@ -42,24 +42,46 @@ void main() {
   double hoehe(WidgetTester t, String text) =>
       t.getTopLeft(find.text(text).first).dy;
 
-  testWidgets('with a class: the child\'s progress comes first, then rewards, '
-      'practising, class and contents, security', (t) async {
+  Future<void> oeffneUnterseite(WidgetTester t, String titel) async {
+    await t.tap(find.text(titel));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('with a class: a short main page, one line each for progress, '
+      'rewards, practising, contents, help', (t) async {
     await oeffnen(t, mitKlasse: true);
     final reihe = [
       'Fortschritt',
-      'Was wurde geübt',
       'Belohnungen',
       'Üben',
-      'Klasse und Inhalte',
-      'Sicherheit',
+      'Inhalte und Fächer',
+      'Hilfe und Sicherheit',
     ];
     for (var i = 1; i < reihe.length; i++) {
       expect(hoehe(t, reihe[i]), greaterThan(hoehe(t, reihe[i - 1])),
           reason: '${reihe[i]} below ${reihe[i - 1]}');
     }
-    // the summary: this week and the cards
+    // what lies below is not on the main page
+    expect(find.text('Tagesziel'), findsNothing);
+    expect(find.text('PIN ändern'), findsNothing);
+    // the line says this week and the cards; the page below has the rest
     expect(find.textContaining('Diese Woche: 0 Übungstage'), findsOneWidget);
     expect(find.textContaining('0 von 0 Karten sicher'), findsOneWidget);
+    await oeffneUnterseite(t, 'Fortschritt');
+    expect(find.text('Was wurde geübt'), findsOneWidget);
+    expect(find.textContaining('Runden insgesamt'), findsOneWidget);
+  });
+
+  testWidgets('practising and contents open their own pages', (t) async {
+    await oeffnen(t, mitKlasse: true);
+    await oeffneUnterseite(t, 'Üben');
+    expect(find.text('Tagesziel'), findsOneWidget);
+    expect(find.text('Lernhilfe'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await oeffneUnterseite(t, 'Inhalte und Fächer');
+    expect(find.text('Mit QR-Code verbinden'), findsOneWidget);
+    expect(find.text('Fächer'), findsOneWidget);
   });
 
   testWidgets('without a class: set it up first, the statistics after',
@@ -67,12 +89,13 @@ void main() {
     await oeffnen(t, mitKlasse: false);
     expect(hoehe(t, 'Klasse und Inhalte'), lessThan(hoehe(t, 'Fortschritt')));
     expect(hoehe(t, 'Fortschritt'), lessThan(hoehe(t, 'Belohnungen')));
-    expect(hoehe(t, 'Sicherheit'), greaterThan(hoehe(t, 'Üben')));
+    expect(hoehe(t, 'Hilfe und Sicherheit'), greaterThan(hoehe(t, 'Üben')));
   });
 
   testWidgets('a reward for learning time: chosen, numbers, then its progress',
       (t) async {
     await oeffnen(t, mitKlasse: false);
+    await oeffneUnterseite(t, 'Belohnungen');
     await t.tap(find.text('Belohnung hinzufügen'));
     await t.pumpAndSettle();
     await t.tap(find.text('Lernzeit je Woche'));

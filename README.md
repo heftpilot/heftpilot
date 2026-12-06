@@ -57,11 +57,25 @@ QuizFlow bleibt im Repository erhalten.
   schwierige, neue Karten). Das Kind sieht „Mein Fortschritt“, die Eltern
   „Was wurde geübt“ (Wochen, Fächer bis zur Liste, schwierigste Karten,
   „Statistik löschen“).
+- **Meine Klassen** (Eltern-Bereich, ab Version 26.12): bis zu acht Klassen
+  auf einem Gerät, eine davon aktiv – zum Beispiel zwei Kinder auf einem
+  Handy. Gewechselt wird nur im Eltern-Bereich unter „Meine Klassen“ (Zeile
+  antippen); dort lassen sich Klassen auch umbenennen, entfernen und per
+  QR-Code hinzufügen. Die App hält nur die Listen der aktiven Klasse in der
+  Datenbank; die Pakete der anderen liegen als ZIP-Dateien im
+  Dokumentenordner der App (`heftpilot_pakete/<klasse>/`), ihre Zugänge im
+  Schlüsselbund bzw. Keystore. Lernstand, Stempel und Sterne bleiben je Klasse
+  erhalten. Die stündliche Prüfung auf Neues schaut auch in die anderen
+  Klassen; hat eine Neues, steht in „Meine Klassen“ ein Punkt (geladen wird
+  beim Wechseln).
 - **Demo-Klasse:** Auf einer neuen Installation ohne Inhalte-Server steht auf
   der Startseite „Demo-Klasse ausprobieren" (Beispielinhalte, ohne Adresse
-  abzutippen). Im Eltern-Bereich lässt sich die Demo-Klasse eintragen und
-  wieder entfernen; eine eigene Klasse bleibt unberührt, solange sie
-  eingetragen ist.
+  abzutippen). Sie ist ein Eintrag wie jede Klasse: unter „Meine Klassen“
+  hinzufügen, wechseln oder entfernen; eine eigene Klasse bleibt dabei
+  unberührt.
+- **Eltern-Bereich:** eine kurze Hauptseite mit Zeilen für Heftseiten
+  pflegen, Meine Klassen, Fortschritt, Belohnungen, Üben, Inhalte und Fächer
+  sowie Hilfe und Sicherheit; jede öffnet eine eigene Seite.
 - **Lernhilfe** (Eltern-Bereich, ein- und ausschaltbar, Standard an) für
   alle, denen Lesen und Schreiben noch schwerfällt:
   - eine von mehreren Bedeutungen reicht („unheimlich, gruselig“),
@@ -84,8 +98,8 @@ Statt ZIP-Dateien von Hand lädt Heftpilot Pakete auch von einem eigenen
 Server: im Eltern-Bereich Adresse des Klassenordners (nur https), Benutzer
 und Passwort eintragen (gespeichert im Schlüsselbund bzw. Keystore). Der
 Server liefert `katalog.json` und `pakete/<fach>.zip` (gebaut von
-`heftpilot-inhalte/tools/bauen.py`). Die App prüft höchstens einmal am Tag
-auf Neues und zeigt auf der Startseite „Neue Inhalte – Jetzt laden“;
+`heftpilot-inhalte/tools/bauen.py`). Die App prüft höchstens einmal in der
+Stunde auf Neues und zeigt auf der Startseite „Neue Inhalte – Jetzt laden“;
 Einstellungen → „Inhalte vom Server“ listet alle Pakete. Beim
 Aktualisieren werden nur die Listen des Pakets ersetzt, Lernstand und
 Stempel bleiben.
@@ -96,18 +110,22 @@ Heftpilot nutzt die Sprachausgabe des Geräts. In der App: Einstellungen →
 „Bessere Stimmen laden“ (Anleitung) und „Deutsche/Englische Stimme“ (Auswahl
 mit Probehören).
 
-- **Android/Samsung:** Einstellungen → Allgemeine Verwaltung → Text-in-Sprache
-  → Engine „Sprachausgabe von Google“ → Zahnrad → Sprachdaten installieren:
-  Deutsch und Englisch (UK).
-- **iPhone:** Einstellungen → Bedienungshilfen → Gesprochene Inhalte →
-  Stimmen → Deutsch bzw. Englisch → eine „(Premium)“-Stimme laden.
+- **Android/Samsung:** Einstellungen → Eingabehilfe → TalkBack → Einstellungen
+  → Text-zu-Sprache (TalkBack bleibt aus) → Bevorzugte Engine
+  „Spracherkennung und -Synthese von Google“ → Zahnrad → Sprachdaten
+  installieren: Deutsch und Englisch (UK).
+- **iPhone:** Einstellungen des iPhones → Bedienungshilfen → Lesen & Sprechen
+  (älteres iOS: Gesprochene Inhalte) → Stimmen → Deutsch bzw. Englisch →
+  eine „(Premium)“-Stimme laden.
 
 ## Inhalte
 
 Die Listen einer Klasse kommen vom Inhalte-Server: Im Eltern-Bereich
 „Mit QR-Code verbinden“ (der Code steht im Elternkonto auf der Website) oder
-Adresse, Benutzer und Passwort von Hand eingeben; die Demo-Klasse zeigt die
-App mit Beispielinhalten. Der Server liefert Pakete (ZIP mit JSON-Dateien,
+Adresse, Benutzer und Passwort von Hand eingeben, oder auf einer leeren
+Startseite „Ich habe schon einen Zugang“ (Anmeldung im Elternkonto, dort
+„Diese App verbinden“); die Demo-Klasse zeigt die App mit Beispielinhalten.
+Jede weitere Klasse kommt dazu, ohne die bisherigen zu ersetzen. Der Server liefert Pakete (ZIP mit JSON-Dateien,
 eine Datei pro Liste):
 
 ```json

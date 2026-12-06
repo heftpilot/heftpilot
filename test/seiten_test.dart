@@ -45,6 +45,9 @@ void main() {
     expect(find.textContaining('Du brauchst eine Einladung'),
         findsOneWidget);
     expect(find.byKey(const ValueKey('start-webseite')), findsOneWidget);
+    // a new installation with an existing access
+    expect(find.byKey(const ValueKey('start-zugang-vorhanden')),
+        findsOneWidget);
     expect(find.text('Kopfrechnen'), findsOneWidget);
     expect(find.text("Los geht's"), findsNothing);
     expect(find.byType(NavigationDestination), findsNWidgets(3));
