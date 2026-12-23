@@ -7,15 +7,18 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:heftpilot/daten/datenbank_start.dart';
 import 'package:heftpilot/daten/neuanfang.dart';
 import 'package:heftpilot/rahmen.dart';
 import 'package:heftpilot/utilities/breite.dart';
 import 'package:heftpilot/utilities/darstellung.dart';
+import 'package:heftpilot/utilities/demo.dart';
 import 'package:heftpilot/utilities/design.dart';
 import 'package:heftpilot/utilities/fehlerlog.dart';
 import 'package:heftpilot/utilities/lernhilfe.dart';
 import 'package:heftpilot/utilities/medien.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
 import 'package:heftpilot/utilities/reise.dart';
 import 'package:heftpilot/utilities/runden.dart';
@@ -24,6 +27,7 @@ import 'package:heftpilot/utilities/uebungsuhr.dart';
 import 'package:heftpilot/utilities/verbinden.dart';
 import 'package:heftpilot/utilities/vorlesen.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
+import 'package:heftpilot/utilities/zugaenge.dart';
 import 'package:heftpilot/vorschau/vorschau.dart';
 import 'package:heftpilot/vorschau/vorschau_seite.dart';
 import 'package:heftpilot/widgets/eltern_page.dart';
@@ -47,6 +51,7 @@ Future<void> main() async {
   await Nutzung.verdichten(); // details older than 12 weeks into weeks
   await Lernhilfe.laden(); // first: reading defaults and font depend on it
   await Medien.laden();
+  await Meldungen.laden();
   if (vorschau != null) Medien.youtubeErlaubt = true; // moderators look
   await Vorlesen.tempoLaden();
   await Reise.laden();
@@ -103,12 +108,16 @@ class HeftpilotAppState extends State<HeftpilotApp> {
   StreamSubscription<Uri>? _links;
   VerbindenCode? _letzterCode;
   String? _letzteSeite;
+  StartCode? _letzterStart;
 
   @override
   void initState() {
     super.initState();
     // links `heftpilot://verbinden?…` (phones only)
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) _linksHoeren();
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      _linksHoeren();
+      _zwischenablagePruefen();
+    }
   }
 
   @override
@@ -128,6 +137,27 @@ class HeftpilotAppState extends State<HeftpilotApp> {
     }
   }
 
+  void _startOeffnen(StartCode start) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      navigatorKey.currentState?.push(textSeite(ElternPage(start: start)));
+    });
+  }
+
+  /// First start without any access: the landing page of heftpilot.de may
+  /// have put `heftpilot-code:<code>` in the clipboard before the store.
+  /// Only a clipboard with exactly this prefix is used, once.
+  Future<void> _zwischenablagePruefen() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('zwischenablage_geprueft') == true) return;
+    await prefs.setBool('zwischenablage_geprueft', true);
+    if ((await Zugaenge.laden()).any((e) => !Demo.istDemo(e.zugang))) return;
+    final daten = await Clipboard.getData(Clipboard.kTextPlain);
+    final start = startAusZwischenablage(daten?.text);
+    if (start == null) return;
+    await Clipboard.setData(const ClipboardData(text: ''));
+    if (mounted) _startOeffnen(start);
+  }
+
   /// A code from a link opens the parents' area (PIN first) and is handed
   /// in there. The same code is taken only once.
   void _linkOeffnen(Uri link) {
@@ -144,12 +174,18 @@ class HeftpilotAppState extends State<HeftpilotApp> {
       });
       return;
     }
+    final start = startAusLink(link);
+    if (start != null) {
+      if (start == _letzterStart) return;
+      _letzterStart = start;
+      _startOeffnen(start);
+      return;
+    }
     final code = verbindenAusLink(link);
     if (code == null || code == _letzterCode) return;
     _letzterCode = code;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      navigatorKey.currentState
-          ?.push(textSeite(ElternPage(verbinden: code)));
+      navigatorKey.currentState?.push(textSeite(ElternPage(verbinden: code)));
     });
   }
 
@@ -186,9 +222,7 @@ class HeftpilotAppState extends State<HeftpilotApp> {
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) => Eingabe.jetzt(),
-          child: widget.vorschau == null
-              ? seite
-              : VorschauBand(child: seite),
+          child: widget.vorschau == null ? seite : VorschauBand(child: seite),
         );
       },
     );
@@ -262,14 +296,22 @@ ThemeData thema(Brightness helligkeit,
     ),
     cardTheme: CardThemeData(
       color: karte,
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      // plain look: flat cards with a thin line and smaller corners
+      elevation: sachlich ? 0 : 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(sachlich ? 8 : 16),
+        side: sachlich
+            ? BorderSide(
+                color: dunkel ? Colors.white24 : Colors.black12, width: 1)
+            : BorderSide.none,
+      ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: betont,
         foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(sachlich ? 8 : 14)),
       ),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(

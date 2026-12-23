@@ -93,6 +93,8 @@ class Wortkasten {
   /// aid (flashcards: the child judges itself).
   static Future<void> antwort(Karte k, bool richtig,
       {DateTime? jetzt, int bisFach = 5, bool sanft = false}) async {
+    // a card with a deliberately wrong answer never changes anything
+    if (k.kiAktiv) return;
     final alt = fach(k);
     // right: one box up – a new card known at once goes straight to box 2
     // (back tomorrow), otherwise it would sit in box 1 with the wrong ones
@@ -111,8 +113,10 @@ class Wortkasten {
   /// A repeat round (no list, no stamp) changes no box, but the answer
   /// counts in the statistics: a difficult card that is now practised right
   /// gets more right answers and drops out of "schwierig".
-  static Future<void> nurZaehlen(Karte k, bool richtig, {DateTime? jetzt}) =>
-      Ablage.zaehlen(k, richtig, tagText(jetzt ?? DateTime.now()));
+  static Future<void> nurZaehlen(Karte k, bool richtig, {DateTime? jetzt}) async {
+    if (k.kiAktiv) return;
+    await Ablage.zaehlen(k, richtig, tagText(jetzt ?? DateTime.now()));
+  }
 
   /// Known and right today (box 2 or higher, last answered today): it is
   /// not due before tomorrow, so it only fills a round when nothing else is

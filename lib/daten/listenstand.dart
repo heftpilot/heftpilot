@@ -1,5 +1,6 @@
 import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/inhalt.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/reise.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
 
@@ -19,7 +20,9 @@ class Listenstand {
       : teile = teileAufloesen(teile, karten);
 
   static Future<Listenstand> laden(Liste liste) async => Listenstand(
-      liste, await Ablage.karten(liste.nr), await Ablage.teile(liste.nr));
+      liste,
+      await Ablage.karten(liste.nr, ohneKi: Meldungen.ohneKi(liste)),
+      await Ablage.teile(liste.nr));
 
   bool get istVokabeln => istVokabelTitel(liste.titel);
 

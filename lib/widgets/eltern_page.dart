@@ -18,6 +18,7 @@ import 'package:heftpilot/utilities/lernhilfe.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
 import 'package:heftpilot/utilities/probe.dart';
 import 'package:heftpilot/utilities/medien.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/reise.dart';
 import 'package:heftpilot/utilities/runden.dart';
 import 'package:heftpilot/utilities/statistik_laden.dart';
@@ -27,6 +28,7 @@ import 'package:heftpilot/utilities/vorlesen.dart';
 import 'package:heftpilot/widgets/elternkonto_seite.dart';
 import 'package:heftpilot/widgets/faecher_page.dart';
 import 'package:heftpilot/widgets/listen_seite.dart';
+import 'package:heftpilot/widgets/meldungen_seite.dart';
 import 'package:heftpilot/widgets/probe_seite.dart';
 import 'package:heftpilot/widgets/problem_melden_page.dart';
 import 'package:heftpilot/widgets/qr_scan_seite.dart';
@@ -50,7 +52,11 @@ class ElternPage extends StatefulWidget {
   /// (`heftpilot://konto?weiter=…`, relative to the account's start page):
   /// opened as soon as the PIN was entered.
   final String? konto;
-  const ElternPage({super.key, this.verbinden, this.konto});
+
+  /// A start code of a WhatsApp link (`https://…/konto/start/<code>`, or the
+  /// clipboard of the first start): turned into a connect code after the PIN.
+  final StartCode? start;
+  const ElternPage({super.key, this.verbinden, this.konto, this.start});
 
   @override
   State<ElternPage> createState() => _ElternPageState();
@@ -177,10 +183,16 @@ class _ElternPageState extends State<ElternPage> {
     probeZaehlen();
     belohnungenLaden();
     fehlerAnzahlLaden();
+    meldungenAnzahlLaden();
     final code = widget.verbinden;
     if (code != null && !linkErledigt) {
       linkErledigt = true;
       verbindenAusfuehren(code);
+    }
+    final start = widget.start;
+    if (start != null && !linkErledigt) {
+      linkErledigt = true;
+      startAusfuehren(start);
     }
     final seite = widget.konto;
     if (seite != null && !linkErledigt) {
@@ -267,6 +279,9 @@ class _ElternPageState extends State<ElternPage> {
 
   int fehlerAnzahl = 0;
 
+  /// Cards the child reported as wrong ("Gemeldete Fehler").
+  int meldungenAnzahl = 0;
+
   /// How far each reward is (by the same order as Reise.belohnungen).
   List<BelohnungsStand> belohnungsStaende = [];
 
@@ -278,6 +293,11 @@ class _ElternPageState extends State<ElternPage> {
   Future<void> fehlerAnzahlLaden() async {
     final n = await Fehlerlog.anzahl();
     if (mounted) setState(() => fehlerAnzahl = n);
+  }
+
+  Future<void> meldungenAnzahlLaden() async {
+    final n = await Meldungen.anzahl();
+    if (mounted) setState(() => meldungenAnzahl = n);
   }
 
   Future<void> statistikLaden() async {
@@ -296,6 +316,9 @@ class _ElternPageState extends State<ElternPage> {
   ServerZugang? get kontoZugang =>
       Elternkonto.kontoZugang(server, [for (final e in klassen) e.zugang]);
 
+  /// WhatsApp number of the instance for the active class (null: none).
+  String? whatsappNr;
+
   Future<void> serverLaden() async {
     final z = await Inhalte.zugang();
     var liste = <KlassenEintrag>[];
@@ -304,14 +327,15 @@ class _ElternPageState extends State<ElternPage> {
     } catch (_) {
       // no secure storage (tests, web): the single access above
     }
+    final wa = await Inhalte.whatsappNummer();
     if (mounted) {
       setState(() {
         server = z;
         klassen = liste;
+        whatsappNr = wa;
       });
     }
   }
-
 
   /// Address, user and password of the content server (class folder).
   Future<void> serverBearbeiten() async {
@@ -439,6 +463,21 @@ class _ElternPageState extends State<ElternPage> {
     }
   }
 
+  /// A start code: asks the server for a connect code, then connects.
+  Future<void> startAusfuehren(StartCode start) async {
+    final meldungen = ScaffoldMessenger.of(context);
+    VerbindenCode code;
+    try {
+      code = await Inhalte.startEinloesen(start);
+    } on InhalteFehler catch (e) {
+      meldungen.showSnackBar(SnackBar(
+          content: Text(e.text), duration: const Duration(seconds: 8)));
+      return;
+    }
+    if (!mounted) return;
+    await verbindenAusfuehren(code);
+  }
+
   /// Hands a code in and enters the access it brings. The code is valid
   /// once, so nothing is sent a second time by itself.
   Future<void> verbindenAusfuehren(VerbindenCode code) async {
@@ -480,9 +519,8 @@ class _ElternPageState extends State<ElternPage> {
   /// a class the account on heftpilot.de, where the QR code comes from. The
   /// browser preview opens it in the browser (a new tab).
   Widget elternkonto() {
-    final konto = kontoZugang == null
-        ? null
-        : Inhalte.kontoAdresse(kontoZugang!.adresse);
+    final konto =
+        kontoZugang == null ? null : Inhalte.kontoAdresse(kontoZugang!.adresse);
     if (!elternkontoInApp) {
       return ListTile(
         leading: const Icon(Icons.manage_accounts),
@@ -523,9 +561,8 @@ class _ElternPageState extends State<ElternPage> {
     // from a link the area opens at once, before the access was read
     if (server == null) await serverLaden();
     if (!mounted) return;
-    final konto = kontoZugang == null
-        ? null
-        : Inhalte.kontoAdresse(kontoZugang!.adresse);
+    final konto =
+        kontoZugang == null ? null : Inhalte.kontoAdresse(kontoZugang!.adresse);
     if (weiter != null && konto == null) {
       // a link without a class on this device: the account would not know us
       if (mounted) {
@@ -873,6 +910,16 @@ class _ElternPageState extends State<ElternPage> {
             "den Code, kein Bild wird gespeichert oder gesendet"),
         onTap: qrVerbinden,
       ),
+      if (whatsappNr != null)
+        ListTile(
+          key: const ValueKey('eltern-whatsapp'),
+          leading: const Icon(Icons.chat),
+          title: const Text("Fotos per WhatsApp schicken"),
+          subtitle: const Text(
+              "Öffnet den Chat mit Heftpilot; dort Fotos aus dem Heft schicken"),
+          onTap: () => launchUrl(Uri.parse(whatsappAdresse(whatsappNr!)),
+              mode: LaunchMode.externalApplication),
+        ),
       ListTile(
         leading: const Icon(Icons.dns),
         title: const Text("Inhalte-Server von Hand eingeben"),
@@ -925,8 +972,8 @@ class _ElternPageState extends State<ElternPage> {
       isThreeLine: dreizeilig,
       trailing: const Icon(Icons.chevron_right),
       onTap: () async {
-        await Navigator.of(context).push(textSeite(_Unterseite(
-            titel: titel, aenderung: _aenderung, kinder: kinder)));
+        await Navigator.of(context).push(textSeite(
+            _Unterseite(titel: titel, aenderung: _aenderung, kinder: kinder)));
         danach?.call();
       },
     );
@@ -1135,6 +1182,44 @@ class _ElternPageState extends State<ElternPage> {
       ];
 
   List<Widget> hilfeSicherheitSeite(BuildContext context) => [
+        SwitchListTile(
+          title: const Text("Fehler melden"),
+          subtitle: const Text(
+              "Nach einer Antwort kann dein Kind „Hier stimmt was nicht“ "
+              "antippen, wenn eine Karte nicht zum Heft passt. Die Meldung "
+              "bleibt auf dem Gerät, bis du sie weitergibst."),
+          secondary: const Icon(Icons.flag_outlined),
+          value: Meldungen.an,
+          onChanged: (wert) async {
+            await Meldungen.setzen(wert);
+            if (mounted) setState(() {});
+          },
+        ),
+        SwitchListTile(
+          title: const Text("Versteckte KI-Fehler"),
+          subtitle: const Text(
+              "In manchen Übungen baut die KI absichtlich Fehler ein. Ihr "
+              "Kind lernt, sie mit dem Heft zu vergleichen."),
+          secondary: const Icon(Icons.psychology_alt_outlined),
+          value: Meldungen.kiAn,
+          onChanged: (wert) async {
+            await Meldungen.kiSetzen(wert);
+            if (mounted) setState(() {});
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.outlined_flag),
+          title: Text("Gemeldete Fehler ($meldungenAnzahl)"),
+          subtitle: Text(meldungenAnzahl == 0
+              ? "Bisher hat dein Kind nichts gemeldet"
+              : "$meldungenAnzahl gemeldet – ansehen, löschen, weitergeben"),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () async {
+            await Navigator.of(context).push(textSeite(const MeldungenSeite()));
+            meldungenAnzahlLaden();
+          },
+        ),
+        const Divider(),
         ListTile(
           leading: const Icon(Icons.bug_report),
           title: const Text("Problem melden"),
@@ -1250,15 +1335,17 @@ class _ElternPageState extends State<ElternPage> {
           icon: Icons.bug_report,
           titel: "Hilfe und Sicherheit",
           info: fehlerAnzahl == 0
-              ? "Problem melden, PIN ändern"
-              : "Problem melden ($fehlerAnzahl gemerkt), PIN ändern",
+              ? "Fehler melden, Versteckte KI-Fehler, Problem melden, PIN ändern"
+              : "Fehler melden, Versteckte KI-Fehler, Problem melden ($fehlerAnzahl gemerkt), PIN ändern",
           kinder: hilfeSicherheitSeite,
-          danach: fehlerAnzahlLaden,
+          danach: () {
+            fehlerAnzahlLaden();
+            meldungenAnzahlLaden();
+          },
         ),
       ],
     );
   }
-
 
   /// The parents tick the lists of their own weekly plan; the order of
   /// ticking is the order of the plan.

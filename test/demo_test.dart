@@ -201,6 +201,20 @@ void main() {
       expect(find.text(Demo.hinweis), findsOneWidget);
     });
 
+    testWidgets('the demo button comes before the note about an invitation',
+        (t) async {
+      hoch(t);
+      Inhalte.client = _server();
+      await t.pumpWidget(const HeftpilotApp());
+      await warten(t);
+      expect(find.text('Erst mal anschauen? Die Demo-Klasse zeigt, wie es geht.'),
+          findsOneWidget);
+      final knopf = t.getTopLeft(find.text('Demo-Klasse ausprobieren')).dy;
+      final einladung =
+          t.getTopLeft(find.textContaining('Du brauchst eine Einladung')).dy;
+      expect(knopf, lessThan(einladung));
+    });
+
     testWidgets('with a class of its own there is no demo button', (t) async {
       hoch(t);
       aktuell = _eigene;
@@ -209,6 +223,20 @@ void main() {
       await warten(t);
       expect(find.text('Demo-Klasse ausprobieren'), findsNothing);
       expect(find.byKey(const ValueKey('start-zugang-vorhanden')), findsNothing);
+    });
+
+    testWidgets('a connected class without contents is told so, kindly',
+        (t) async {
+      hoch(t);
+      aktuell = _eigene;
+      Inhalte.client = _server();
+      await t.pumpWidget(const HeftpilotApp());
+      await warten(t);
+      expect(find.byKey(const ValueKey('start-leer')), findsOneWidget);
+      expect(find.textContaining('per WhatsApp schicken'), findsOneWidget);
+      // no number from the server: no button, and no talk of an invitation
+      expect(find.byKey(const ValueKey('start-whatsapp')), findsNothing);
+      expect(find.textContaining('Du brauchst eine Einladung'), findsNothing);
     });
 
     testWidgets('a failed load says why and the button stays', (t) async {

@@ -1,8 +1,12 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/widgets/probe_stift.dart';
 import 'package:heftpilot/daten/listenstand.dart';
+import 'package:heftpilot/utilities/darstellung.dart';
 import 'package:heftpilot/utilities/lernhilfe.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
 import 'package:heftpilot/utilities/vorlesen.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
@@ -10,6 +14,8 @@ import 'package:heftpilot/widgets/deko.dart';
 import 'package:heftpilot/widgets/ergebnis_seite.dart';
 import 'package:heftpilot/widgets/heute_dran.dart';
 import 'package:heftpilot/widgets/karteikarte.dart';
+import 'package:heftpilot/widgets/beleg_zeile.dart';
+import 'package:heftpilot/widgets/melde_knopf.dart';
 
 /// Answers of other cards with the same question ("sie" → she / they),
 /// searched among [karten], in their order. Only vocabulary cards (those
@@ -22,10 +28,9 @@ List<String> auchMoeglich(Karte karte, List<Karte> karten) => [
         if (!identical(k, karte) && _gleich(k, karte)) ...k.antworten
     ];
 
-bool _gleich(Karte a, Karte b) =>
-    a.richtung != null && b.richtung != null
-        ? gleicheFrage(a.frage, b.frage)
-        : normalisieren(a.frage) == normalisieren(b.frage);
+bool _gleich(Karte a, Karte b) => a.richtung != null && b.richtung != null
+    ? gleicheFrage(a.frage, b.frage)
+    : normalisieren(a.frage) == normalisieren(b.frage);
 
 /// Learning, not testing: the child turns the card over and says itself
 /// whether it knew the answer. No stamp; "weiß ich" brings a card at most
@@ -62,6 +67,11 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
   bool umgedreht = false;
   String hinweis = '';
 
+  /// Cards with a deliberately wrong answer the child found by tapping
+  /// "Hier stimmt was nicht"; [_weiterBusy] while a note is shown.
+  final Set<Karte> kiErkannt = {};
+  bool _weiterBusy = false;
+
   @override
   void dispose() {
     _uhr.ende();
@@ -83,7 +93,25 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
       WidgetsBinding.instance.addPostFrameCallback((_) => _ende());
     } else {
       _frageVorlesen();
+      _kiDazu();
     }
+  }
+
+  /// Mixes in cards with a deliberately wrong answer (never the first card,
+  /// never counted) and tells the child once that they exist.
+  Future<void> _kiDazu() async {
+    final ki = await Meldungen.kiKartenFuer(widget.stand?.liste);
+    if (!mounted) return;
+    final r = runde;
+    if (r != null && ki.isNotEmpty) {
+      setState(() {
+        for (final k in ki) {
+          final von = min(index + 1, r.length);
+          r.insert(von + Random().nextInt(r.length - von + 1), k);
+        }
+      });
+    }
+    if (mounted) await KiHinweis.einmalSagen(context);
   }
 
   Karte? get oben {
@@ -93,7 +121,9 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
 
   void _frageVorlesen() {
     final k = oben;
-    if (k != null && Vorlesen.autoFuer(Seite.vorne)) Vorlesen().sprechen(k.frage);
+    if (k != null && Vorlesen.autoFuer(Seite.vorne)) {
+      Vorlesen().sprechen(k.frage);
+    }
   }
 
   void _gedreht(bool antwort) {
@@ -112,17 +142,27 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
   void _gezogen(int richtung) {
     setState(() {
       hinweis = switch (richtung) {
-        1 => umgedreht ? 'Weiß ich! 😊👏' : 'Erst umdrehen 🔄',
-        -1 => 'Muss ich noch üben 💪',
+        1 => umgedreht
+            ? Darstellung.text('Weiß ich! 😊👏', 'Gewusst')
+            : Darstellung.text('Erst umdrehen 🔄', 'Erst umdrehen'),
+        -1 => Darstellung.text('Muss ich noch üben 💪', 'Noch üben'),
         _ => '',
       };
     });
   }
 
-  void _bewerten(bool weissIch) {
+  Future<void> _bewerten(bool weissIch) async {
     final k = oben;
-    if (k == null) return;
-    if (!weissIch && !zumUeben.contains(k)) zumUeben.add(k);
+    if (k == null || _weiterBusy) return;
+    if (k.kiAktiv && !kiErkannt.contains(k)) {
+      _weiterBusy = true;
+      await KiHinweis.achtungZeigen(context, k);
+      _weiterBusy = false;
+      if (!mounted) return;
+    }
+    if (!weissIch && !k.kiAktiv && !zumUeben.contains(k)) {
+      zumUeben.add(k);
+    }
     if (widget.stand == null) {
       // repeat round: counts in the statistics only
       if (_nurGezaehlt.add(k)) Wortkasten.nurZaehlen(k, weissIch);
@@ -148,7 +188,10 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
     final r = runde ?? [];
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => ErgebnisSeite(
-        richtig: [for (final k in r) if (!zumUeben.contains(k)) k],
+        richtig: [
+          for (final k in r)
+            if (!k.kiAktiv && !zumUeben.contains(k)) k
+        ],
         zumUeben: zumUeben,
         stand: widget.stand,
         teil: widget.teil,
@@ -172,8 +215,8 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
       if (pruefSeite != null)
         TextButton.icon(
           key: const ValueKey('gleich-pruefen'),
-          onPressed: () => Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => pruefSeite)),
+          onPressed: () => Navigator.of(context)
+              .pushReplacement(MaterialPageRoute(builder: (_) => pruefSeite)),
           icon: const Icon(Icons.checklist),
           label: const Text('Prüfen'),
         ),
@@ -251,6 +294,19 @@ class _KarteikartenSeiteState extends State<KarteikartenSeite>
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
+            if (umgedreht)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(children: [
+                  BelegZeile(karte: k),
+                  MeldeKnopf(
+                      key: ValueKey(('melden', index)),
+                      karte: k,
+                      onKiErkannt: () => setState(() => kiErkannt.add(k))),
+                  if (kiErkannt.contains(k))
+                    KiAufloesung(karte: k, erkannt: true),
+                ]),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
               child: Row(

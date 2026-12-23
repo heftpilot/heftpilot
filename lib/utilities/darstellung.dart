@@ -21,6 +21,11 @@ class Darstellung {
 
   static bool get sachlich => stil == Stil.sachlich;
 
+  /// Feedback text for the current look: the playful one for children, the
+  /// plain one (no emoji) for older pupils.
+  static String text(String verspielt, String sachlich) =>
+      Darstellung.sachlich ? sachlich : verspielt;
+
   static Stil? _ausText(String? t) => switch (t) {
         'sachlich' => Stil.sachlich,
         'verspielt' => Stil.verspielt,
@@ -47,6 +52,5 @@ class Darstellung {
       ? null
       : (jahrgang >= sachlichAbJahrgang ? Stil.sachlich : Stil.verspielt);
 
-  static String name(Stil s) =>
-      s == Stil.sachlich ? 'Sachlich' : 'Verspielt';
+  static String name(Stil s) => s == Stil.sachlich ? 'Sachlich' : 'Verspielt';
 }

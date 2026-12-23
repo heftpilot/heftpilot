@@ -50,7 +50,16 @@ class Liste {
   /// highlights that point at single entries.
   final List<String> dokumente;
 
+  /// `meldeknopf: aus` in the entry: no "Hier stimmt was nicht" in this list,
+  /// whatever the parents' switch says.
+  final bool meldeknopf;
+
+  /// The list may carry cards with a deliberately wrong answer ([KiFehler]).
+  final bool versteckteFehler;
+
   const Liste({
+    this.meldeknopf = true,
+    this.versteckteFehler = false,
     required this.nr,
     required this.schluessel,
     required this.titel,
@@ -68,14 +77,14 @@ class Liste {
   });
 
   /// A vocabulary list: by the server's kind, else by the arrow in the title.
-  bool get istVokabeln => art != null
-      ? art == ListenArt.vokabeln
-      : istVokabelTitel(titel);
+  bool get istVokabeln =>
+      art != null ? art == ListenArt.vokabeln : istVokabelTitel(titel);
 
   /// The title as shown in the app.
   String get anzeigeTitel => titelAnzeige(titel);
 
-  List<Medium> get arbeitsblaetter => Medien.arbeitsblaetter(arbeitsblaetterJson);
+  List<Medium> get arbeitsblaetter =>
+      Medien.arbeitsblaetter(arbeitsblaetterJson);
 }
 
 /// Kind of a list as the server names it.
@@ -90,8 +99,44 @@ enum ListenArt {
       };
 }
 
+/// A card the app can show with a deliberately wrong answer ("the AI made a
+/// mistake"; the child learns to compare with the exercise book). The card
+/// itself carries the correct answer; [falsch] is what is shown instead
+/// while the parents' switch "Versteckte KI-Fehler" is on. While it is
+/// shown ([Karte.kiAktiv]) the card never changes learning progress,
+/// statistics or rewards.
+class KiFehler {
+  /// The wrong answer to show.
+  final String falsch;
+  final String warum;
+  final String heftstelle;
+
+  /// The correct answer; only set on a card that is shown wrong.
+  final String richtig;
+  const KiFehler(
+      {required this.falsch,
+      this.warum = '',
+      this.heftstelle = '',
+      this.richtig = ''});
+
+  /// "Richtig ist: …", the reason and the place in the book.
+  String get aufloesung {
+    final b = StringBuffer('Richtig ist: $richtig');
+    if (warum.trim().isNotEmpty) b.write('\n${warum.trim()}');
+    if (heftstelle.trim().isNotEmpty) b.write('\n(${heftstelle.trim()})');
+    return b.toString();
+  }
+}
+
 class Karte {
   final int nr;
+
+  /// Not null: this card may be shown with a deliberately wrong answer.
+  final KiFehler? kiFehler;
+
+  /// This copy is shown with the wrong answer now (switch on): then it
+  /// counts nowhere.
+  final bool kiAktiv;
   final String frage;
 
   /// None, one or several meanings, in their order.
@@ -115,10 +160,17 @@ class Karte {
   final String schluessel;
   final Richtung? richtung;
 
+  /// The sentence(s) of the reading text that prove the answer; several are
+  /// separated by " | ". Shown only after answering, see [belegSaetze].
+  final String? beleg;
+
   const Karte({
     this.nr = 0,
+    this.kiFehler,
+    this.kiAktiv = false,
     required this.frage,
     this.antworten = const [],
+    this.beleg,
     this.medien,
     this.luecken = const [],
     this.falsch = const [],
@@ -130,6 +182,36 @@ class Karte {
   }) : schluessel = schluessel ?? '';
 
   bool get mehrfach => richtig.length >= 2;
+
+  /// The same card with its deliberately wrong answer instead of the right
+  /// one; [kiFehler] then holds the right one for the solution.
+  Karte alsKiAktiv() {
+    final ki = kiFehler;
+    if (ki == null) return this;
+    return Karte(
+      nr: nr,
+      kiAktiv: true,
+      kiFehler: KiFehler(
+          falsch: ki.falsch,
+          warum: ki.warum,
+          heftstelle: ki.heftstelle,
+          richtig: antwortText),
+      frage: frage,
+      antworten: [ki.falsch],
+      beleg: beleg,
+      medien: medien,
+      klasse: klasse,
+      dokument: dokument,
+      schluessel: schluessel,
+      richtung: richtung,
+    );
+  }
+
+  /// The sentences of [beleg], one by one; empty without a proof.
+  List<String> get belegSaetze => [
+        for (final s in (beleg ?? '').split(' | '))
+          if (s.trim().isNotEmpty) s.trim()
+      ];
 
   /// All meanings in one text, as the checked exercises use it.
   String get antwortText => antworten.join(', ');
@@ -190,8 +272,8 @@ List<TeilAnsicht> teileAufloesen(List<Teil> teile, List<Karte> karten) {
     final von = (t.von ?? 0).clamp(0, karten.length);
     final bis = (t.bis ?? karten.length - 1).clamp(-1, karten.length - 1);
     if (bis < von) continue;
-    ergebnis.add(
-        TeilAnsicht(t, ergebnis.length + 1, karten.sublist(von, bis + 1)));
+    ergebnis
+        .add(TeilAnsicht(t, ergebnis.length + 1, karten.sublist(von, bis + 1)));
   }
   return ergebnis;
 }
@@ -200,9 +282,8 @@ List<TeilAnsicht> teileAufloesen(List<Teil> teile, List<Karte> karten) {
 /// "Mathe" starts with "Mathematik" ("Mathe: Brüche" → "Mathematik: Brüche").
 /// Only for the display: the stored title stays as the server wrote it
 /// (packages are compared by it).
-String titelAnzeige(String titel) =>
-    titel.replaceFirstMapped(RegExp(r'^(\s*)Mathe\b', caseSensitive: false),
-        (m) => '${m[1]}Mathematik');
+String titelAnzeige(String titel) => titel.replaceFirstMapped(
+    RegExp(r'^(\s*)Mathe\b', caseSensitive: false), (m) => '${m[1]}Mathematik');
 
 /// A list name with an arrow ("Englisch → Deutsch") is a vocabulary list.
 bool istVokabelTitel(String titel) => titel.contains('→');

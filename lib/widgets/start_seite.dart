@@ -11,8 +11,10 @@ import 'package:heftpilot/utilities/demo.dart';
 import 'package:heftpilot/utilities/elternkonto.dart';
 import 'package:heftpilot/utilities/verbinden.dart';
 import 'package:heftpilot/widgets/elternkonto_seite.dart';
-import 'package:heftpilot/widgets/einstellungen_seite.dart' show webseiteOeffnen;
+import 'package:heftpilot/widgets/einstellungen_seite.dart'
+    show webseiteOeffnen;
 import 'package:heftpilot/utilities/inhalte.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/reise.dart';
 import 'package:heftpilot/utilities/runden.dart';
 import 'package:heftpilot/utilities/statistik.dart';
@@ -74,6 +76,9 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
 
   /// No content server entered yet / the demo class is the one entered.
   bool keinZugang = false;
+
+  /// WhatsApp number of the instance (from the server); null = no entry.
+  String? whatsappNr;
   bool demoAktiv = false;
   bool demoLaedt = false;
 
@@ -105,6 +110,7 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     Runden.geaendert.addListener(_laden);
     Wochenplan.geaendert.addListener(_laden);
+    Inhalte.verbunden.addListener(_laden);
     _laden();
     _neueInhaltePruefen();
   }
@@ -113,6 +119,7 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
   void dispose() {
     Runden.geaendert.removeListener(_laden);
     Wochenplan.geaendert.removeListener(_laden);
+    Inhalte.verbunden.removeListener(_laden);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -140,6 +147,7 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
       themen: await Ablage.themen(),
       ausgeblendet: await Ablage.ausgeblendet(),
     );
+    final wa = await Inhalte.whatsappNummer();
     final heute = DateTime.now();
     final alleH = await Ablage.hervorhebungen();
     final aktive = [
@@ -177,11 +185,19 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
       favoriten = fav;
       listen = startReihenfolge(alle, fav);
       faecher = baum;
-      hervorgehoben = [for (final h in aktive) if (!h.plan) h];
-      plaene = [for (final h in aktive) if (h.plan) h, ...nachfrist];
+      hervorgehoben = [
+        for (final h in aktive)
+          if (!h.plan) h
+      ];
+      plaene = [
+        for (final h in aktive)
+          if (h.plan) h,
+        ...nachfrist
+      ];
       planAlt = !laufend && nachfrist.isNotEmpty;
       neu = neuJetzt;
       keinZugang = zugang == null;
+      whatsappNr = wa;
       demoAktiv = Demo.istDemo(zugang);
       offen = auf;
       staende.clear();
@@ -196,8 +212,8 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
     if (mounted && nr == _ladeNr) {
       setState(() {
         vorschlaege = daten.vorschlaege;
-        planText = Wochenplan.zeile(Wochenplan.eintraege(plaene, alle),
-            alt: planAlt);
+        planText =
+            Wochenplan.zeile(Wochenplan.eintraege(plaene, alle), alt: planAlt);
       });
     }
   }
@@ -230,6 +246,46 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
     }
     if (nachladen.isNotEmpty) await _laden();
     await _darstellungVorschlagen();
+    await _rueckmeldungenZeigen();
+  }
+
+  bool _zeigtRueckmeldung = false;
+
+  /// What the moderators made of the child's reports, shown once each.
+  Future<void> _rueckmeldungenZeigen() async {
+    if (_zeigtRueckmeldung || !mounted) return;
+    _zeigtRueckmeldung = true;
+    try {
+      final r = await Meldungen.rueckmeldungenPruefen();
+      if (r.isEmpty || !mounted) return;
+      await Meldungen.alsGezeigt(r);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Zu deinen Meldungen'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final x in r)
+                Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(x.text)),
+            ],
+          ),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Schön')),
+          ],
+        ),
+      );
+    } on Object {
+      // storage or network missing: nothing new
+    } finally {
+      _zeigtRueckmeldung = false;
+    }
   }
 
   /// Once: a class from year 7 on is offered the plain look. Younger
@@ -396,11 +452,10 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
   }
 
   /// The parents' area (behind the PIN), e.g. to connect a class.
-  void _elternBereich() => Navigator.of(context)
-      .push(textSeite(const ElternPage()))
-      .then((_) {
-    if (mounted) _laden();
-  });
+  void _elternBereich() =>
+      Navigator.of(context).push(textSeite(const ElternPage())).then((_) {
+        if (mounted) _laden();
+      });
 
   /// Pins or unpins a list; gives back the pinned ones.
   Future<Set<String>> _favoritUmschalten(Liste l) async {
@@ -718,50 +773,50 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
     final serie = Runden.serie();
     // a tap opens "Mein Fortschritt"
     return Semantics(
-      button: true,
-      label: 'Mein Fortschritt: $heute von ${Runden.tagesziel} Runden heute',
-      excludeSemantics: true,
-      child: InkWell(
-        onTap: () => _oeffnen(const FortschrittSeite()),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 40,
-              height: 40,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  CircularProgressIndicator(
-                    value: Runden.tagesFortschritt(),
-                    strokeWidth: 4,
-                    color: farbe,
-                    backgroundColor: farbe.withValues(alpha: 0.25),
+        button: true,
+        label: 'Mein Fortschritt: $heute von ${Runden.tagesziel} Runden heute',
+        excludeSemantics: true,
+        child: InkWell(
+            onTap: () => _oeffnen(const FortschrittSeite()),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CircularProgressIndicator(
+                        value: Runden.tagesFortschritt(),
+                        strokeWidth: 4,
+                        color: farbe,
+                        backgroundColor: farbe.withValues(alpha: 0.25),
+                      ),
+                      Text('$heute/${Runden.tagesziel}',
+                          style: TextStyle(
+                              color: farbe,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold)),
+                    ],
                   ),
-                  Text('$heute/${Runden.tagesziel}',
-                      style: TextStyle(
-                          color: farbe,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold)),
+                ),
+                // the compact header has no room for the words: the ring says it
+                if (!kurz) ...[
+                  const SizedBox(width: 10),
+                  Text(
+                      heute >= Runden.tagesziel
+                          ? 'Tagesziel geschafft ✅'
+                          : 'Runden heute',
+                      style: TextStyle(color: farbe)),
                 ],
-              ),
-            ),
-            // the compact header has no room for the words: the ring says it
-            if (!kurz) ...[
-              const SizedBox(width: 10),
-              Text(
-                  heute >= Runden.tagesziel
-                      ? 'Tagesziel geschafft ✅'
-                      : 'Runden heute',
-                  style: TextStyle(color: farbe)),
-            ],
-            if (serie >= 2) ...[
-              SizedBox(width: kurz ? 8 : 12),
-              Text(kurz ? '$serie Tage' : '· $serie Tage',
-                  style: TextStyle(color: farbe)),
-            ],
-          ],
-        )));
+                if (serie >= 2) ...[
+                  SizedBox(width: kurz ? 8 : 12),
+                  Text(kurz ? '$serie Tage' : '· $serie Tage',
+                      style: TextStyle(color: farbe)),
+                ],
+              ],
+            )));
   }
 
   /// Plain look: a title and the stamp count, no sky.
@@ -1051,75 +1106,105 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
   List<Widget> _inhalt(List<Liste>? alle) {
     if (alle != null && alle.isNotEmpty) {
       final t = _inhaltTeile(alle);
-      return [...t.$1, ...t.$2, const SliverToBoxAdapter(child: SizedBox(height: 24))];
+      return [
+        ...t.$1,
+        ...t.$2,
+        const SliverToBoxAdapter(child: SizedBox(height: 24))
+      ];
     }
     return [
-        if (alle == null)
-          const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: CircularProgressIndicator()))
-        else if (alle.isEmpty)
-          SliverFillRemaining(
+      if (alle == null)
+        const SliverFillRemaining(
             hasScrollBody: false,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: SizedBox(height: 150, child: _rechnenKachel()),
-                ),
-                Expanded(
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
+            child: Center(child: CircularProgressIndicator()))
+      else if (alle.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: SizedBox(height: 150, child: _rechnenKachel()),
+              ),
+              Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // a new installation: look at it first, without an
+                        // invitation, before anything says one is needed
+                        if (keinZugang) ...[
+                          const Text(
+                              'Erst mal anschauen? Die Demo-Klasse zeigt, '
+                              'wie es geht.',
+                              textAlign: TextAlign.center),
+                          const SizedBox(height: 12),
+                          demoLaedt
+                              ? const CircularProgressIndicator()
+                              : FilledButton.icon(
+                                  key: const ValueKey('start-demo'),
+                                  onPressed: _demoLaden,
+                                  icon: const Icon(Icons.science),
+                                  label: const Text('Demo-Klasse ausprobieren'),
+                                ),
+                          const SizedBox(height: 4),
+                          Text(Demo.hinweis,
+                              style: Theme.of(context).textTheme.bodySmall),
+                          const SizedBox(height: 28),
+                        ],
+                        if (!keinZugang && !demoAktiv) ...[
+                          // connected, but the class has nothing yet
+                          const Text(
+                              'Noch keine Inhalte – Heftfotos z. B. per '
+                              'WhatsApp schicken.',
+                              key: ValueKey('start-leer'),
+                              textAlign: TextAlign.center),
+                          if (whatsappNr != null) ...[
+                            const SizedBox(height: 12),
+                            FilledButton.icon(
+                              key: const ValueKey('start-whatsapp'),
+                              onPressed: () =>
+                                  webseiteOeffnen(whatsappAdresse(whatsappNr!)),
+                              icon: const Icon(Icons.chat),
+                              label: const Text('Fotos per WhatsApp schicken'),
+                            ),
+                          ],
+                        ] else
                           const Text(
                               'Noch keine Listen. Du brauchst eine Einladung – '
                               'sie kommt per Mail von den '
                               'Moderatoren. Danach verbindest du die App im '
                               'Eltern-Bereich.',
                               textAlign: TextAlign.center),
-                          // a new installation, the access exists already
-                          if (keinZugang && !kIsWeb) ...[
-                            const SizedBox(height: 12),
-                            FilledButton.icon(
-                              key: const ValueKey('start-zugang-vorhanden'),
-                              onPressed: _zugangVorhanden,
-                              icon: const Icon(Icons.login),
-                              label: const Text('Ich habe schon einen Zugang'),
-                            ),
-                          ],
-                          TextButton(
-                              onPressed: _elternBereich,
-                              child: const Text('Zum Eltern-Bereich')),
-                          TextButton(
-                              key: const ValueKey('start-webseite'),
-                              onPressed: () =>
-                                  webseiteOeffnen('https://www.heftpilot.de/'),
-                              child: const Text('So funktioniert es (heftpilot.de)')),
-                          // a new installation: try it without typing an address
-                          if (keinZugang) ...[
-                            const SizedBox(height: 20),
-                            demoLaedt
-                                ? const CircularProgressIndicator()
-                                : FilledButton.icon(
-                                    onPressed: _demoLaden,
-                                    icon: const Icon(Icons.science),
-                                    label: const Text('Demo-Klasse ausprobieren'),
-                                  ),
-                            const SizedBox(height: 8),
-                            Text(Demo.hinweis,
-                                style: Theme.of(context).textTheme.bodySmall),
-                          ],
+                        // a new installation, the access exists already
+                        if (keinZugang && !kIsWeb) ...[
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            key: const ValueKey('start-zugang-vorhanden'),
+                            onPressed: _zugangVorhanden,
+                            icon: const Icon(Icons.login),
+                            label: const Text('Ich habe schon einen Zugang'),
+                          ),
                         ],
-                      ),
+                        TextButton(
+                            onPressed: _elternBereich,
+                            child: const Text('Zum Eltern-Bereich')),
+                        TextButton(
+                            key: const ValueKey('start-webseite'),
+                            onPressed: () =>
+                                webseiteOeffnen('https://www.heftpilot.de/'),
+                            child: const Text(
+                                'So funktioniert es (heftpilot.de)')),
+                      ],
                     ),
                   ),
                 ),
-              ],
-            ),
-          )
+              ),
+            ],
+          ),
+        )
     ];
   }
 
@@ -1128,7 +1213,6 @@ class _StartSeiteState extends State<StartSeite> with WidgetsBindingObserver {
           {bool reiter = false}) =>
       (
         [
-
           for (final h in hervorgehoben)
             if (h.listen(alle).isNotEmpty)
               SliverToBoxAdapter(child: _hervorhebung(h, h.listen(alle))),

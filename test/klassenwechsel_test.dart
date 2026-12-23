@@ -70,6 +70,8 @@ void main() {
             })),
             200);
       }
+      // an older server has no ich.json; it is no download
+      if (r.url.path.endsWith('ich.json')) return http.Response('', 404);
       abrufe++;
       return http.Response.bytes(z, 200);
     });

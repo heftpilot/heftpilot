@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/daten/listenstand.dart';
+import 'package:heftpilot/utilities/darstellung.dart';
 import 'package:heftpilot/utilities/reise.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
 
@@ -32,7 +33,9 @@ class TeilKarte extends StatelessWidget {
       final k = Wortkasten.stempelFehlt(teil.karten, Reise.schwelle);
       return k == 1 ? 'noch 1 Karte' : 'noch $k Karten';
     }
-    return Reise.hatStern(stand.teilSchluessel(teil)) ? '⭐ geschafft' : null;
+    return Reise.hatStern(stand.teilSchluessel(teil))
+        ? Darstellung.text('⭐ geschafft', '✓ geschafft')
+        : null;
   }
 
   @override
@@ -51,7 +54,8 @@ class TeilKarte extends StatelessWidget {
                       style: Theme.of(context).textTheme.labelLarge),
                   Text(teil.karten.first.frage,
                       style: gross, textAlign: TextAlign.center),
-                  const Text('bis', style: TextStyle(fontStyle: FontStyle.italic)),
+                  const Text('bis',
+                      style: TextStyle(fontStyle: FontStyle.italic)),
                   Text(teil.karten.last.frage,
                       style: gross, textAlign: TextAlign.center),
                   if (zustand != null)

@@ -54,7 +54,8 @@ class _InhaltePageState extends State<InhaltePage> {
       }
     } on InhalteFehler catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.text)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.text)));
       }
     } finally {
       if (mounted) setState(() => laedt.remove(p.id));
@@ -64,7 +65,8 @@ class _InhaltePageState extends State<InhaltePage> {
   @override
   Widget build(BuildContext context) {
     final liste = pakete;
-    final neue = liste?.where((p) => installiert[p.id] != p.version).toList() ?? [];
+    final neue =
+        liste?.where((p) => installiert[p.id] != p.version).toList() ?? [];
     return Scaffold(
       appBar: AppBar(
         title: const Text("Inhalte"),
@@ -114,14 +116,16 @@ class _InhaltePageState extends State<InhaltePage> {
                     if (liste.isEmpty)
                       const Padding(
                         padding: EdgeInsets.all(24),
-                        child: Text("Auf dem Server liegen noch keine Inhalte.",
+                        child: Text(
+                            "Noch keine Inhalte – Heftfotos z. B. per WhatsApp schicken.",
                             textAlign: TextAlign.center),
                       ),
                     for (final p in liste)
                       Card(
                         child: ListTile(
                           title: Text(p.titel,
-                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold)),
                           subtitle: Text([
                             if (p.inhalt.isNotEmpty) p.inhalt.join(" · "),
                             "Stand ${p.stand}",
@@ -136,9 +140,11 @@ class _InhaltePageState extends State<InhaltePage> {
                               ? const SizedBox(
                                   width: 24,
                                   height: 24,
-                                  child: CircularProgressIndicator(strokeWidth: 3))
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 3))
                               : installiert[p.id] == p.version
-                                  ? const Icon(Icons.check_circle, color: Colors.green)
+                                  ? const Icon(Icons.check_circle,
+                                      color: Colors.green)
                                   : FilledButton(
                                       onPressed: () => _paketLaden(p),
                                       child: Text(installiert[p.id] == null

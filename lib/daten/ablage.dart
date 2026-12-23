@@ -21,7 +21,7 @@ class Ablage {
 
   /// Version of the layout below. A future version adds to it in
   /// [_aufruesten] without losing data.
-  static const _version = 4;
+  static const _version = 7;
 
   /// Tests set `inMemoryDatabasePath` here.
   static String? pfadFuerTests;
@@ -37,7 +37,8 @@ class Ablage {
     final pfad = pfadFuerTests ??
         (kIsWeb
             ? inMemoryDatabasePath
-            : p.join((await getApplicationDocumentsDirectory()).path, dateiname));
+            : p.join(
+                (await getApplicationDocumentsDirectory()).path, dateiname));
     final db = await openDatabase(
       pfad,
       version: _version,
@@ -133,8 +134,10 @@ class Ablage {
       b.execute('ALTER TABLE liste ADD COLUMN thema TEXT');
       b.execute('ALTER TABLE liste ADD COLUMN reihenfolge INTEGER');
       b.execute('ALTER TABLE liste ADD COLUMN heftseite INTEGER');
-      b.execute("ALTER TABLE liste ADD COLUMN dokumente TEXT NOT NULL DEFAULT '[]'");
-      b.execute("ALTER TABLE karte ADD COLUMN richtig TEXT NOT NULL DEFAULT '[]'");
+      b.execute(
+          "ALTER TABLE liste ADD COLUMN dokumente TEXT NOT NULL DEFAULT '[]'");
+      b.execute(
+          "ALTER TABLE karte ADD COLUMN richtig TEXT NOT NULL DEFAULT '[]'");
       b.execute('''CREATE TABLE fach (
         paket TEXT PRIMARY KEY,
         titel TEXT NOT NULL,
@@ -224,12 +227,51 @@ class Ablage {
         PRIMARY KEY (klasse, dokument, schluessel, richtung))''');
       b.execute(
           "ALTER TABLE belohnung ADD COLUMN art TEXT NOT NULL DEFAULT 'stempel'");
-      b.execute('ALTER TABLE belohnung ADD COLUMN wert INTEGER NOT NULL DEFAULT 0');
+      b.execute(
+          'ALTER TABLE belohnung ADD COLUMN wert INTEGER NOT NULL DEFAULT 0');
       b.execute(
           'ALTER TABLE belohnung ADD COLUMN wochen INTEGER NOT NULL DEFAULT 1');
       b.execute('ALTER TABLE belohnung ADD COLUMN seit TEXT');
       b.execute('UPDATE belohnung SET wert = stempel');
       await b.commit(noResult: true);
+    }
+    if (von < 5 && bis >= 5) {
+      // reports of cards the child thinks are wrong (Eltern-Bereich); once
+      // per card and package version, no name, no answer
+      final b = db.batch();
+      b.execute('''CREATE TABLE meldung (
+        kennung TEXT PRIMARY KEY,
+        klasse TEXT NOT NULL,
+        dokument TEXT NOT NULL,
+        karte TEXT NOT NULL,
+        richtung TEXT NOT NULL DEFAULT '',
+        liste TEXT NOT NULL,
+        titel TEXT NOT NULL,
+        frage TEXT NOT NULL,
+        paket TEXT,
+        paket_version TEXT NOT NULL DEFAULT '',
+        grund TEXT NOT NULL,
+        datum TEXT NOT NULL,
+        UNIQUE (klasse, dokument, karte, richtung, paket_version))''');
+      await b.commit(noResult: true);
+    }
+    if (von < 6 && bis >= 6) {
+      // list switches (report button, hidden errors) and cards with a
+      // deliberately wrong answer; all optional, old rows keep the defaults
+      final b = db.batch();
+      b.execute(
+          'ALTER TABLE liste ADD COLUMN meldeknopf INTEGER NOT NULL DEFAULT 1');
+      b.execute(
+          'ALTER TABLE liste ADD COLUMN versteckte_fehler INTEGER NOT NULL DEFAULT 0');
+      b.execute('ALTER TABLE karte ADD COLUMN ki_falsch TEXT');
+      b.execute('ALTER TABLE karte ADD COLUMN ki_warum TEXT');
+      b.execute('ALTER TABLE karte ADD COLUMN ki_heftstelle TEXT');
+      await b.commit(noResult: true);
+    }
+    if (von < 7 && bis >= 7) {
+      // the sentence of the reading text that proves the answer; optional,
+      // old rows stay without
+      await db.execute('ALTER TABLE karte ADD COLUMN beleg TEXT');
     }
   }
 
@@ -291,19 +333,37 @@ class Ablage {
         reihenfolge: z['reihenfolge'] as int?,
         heftseite: z['heftseite'] as int?,
         dokumente: _texte(z['dokumente']),
+        meldeknopf: (z['meldeknopf'] as int? ?? 1) != 0,
+        versteckteFehler: (z['versteckte_fehler'] as int? ?? 0) != 0,
       );
 
-  /// Cards of a list in their order.
-  static Future<List<Karte>> karten(int liste) async {
-    final zeilen = await (await db)
-        .query('karte', where: 'liste = ?', whereArgs: [liste], orderBy: 'pos');
+  /// Cards of a list in their order. [ohneKi]: without the cards that are
+  /// shown with a deliberately wrong answer instead ([kiKarten]) – those are
+  /// in no count, progress or statistic then.
+  static Future<List<Karte>> karten(int liste, {bool ohneKi = false}) =>
+      _karten(liste, ohneKi ? 'ki_falsch IS NULL' : '1 = 1');
+
+  /// The cards of a list with a deliberately wrong answer.
+  static Future<List<Karte>> kiKarten(int liste) =>
+      _karten(liste, 'ki_falsch IS NOT NULL');
+
+  static Future<List<Karte>> _karten(int liste, String und) async {
+    final zeilen = await (await db).query('karte',
+        where: 'liste = ? AND $und', whereArgs: [liste], orderBy: 'pos');
     final klasse = (await Ablage.liste(liste))?.klasse ?? '';
     return [
       for (final z in zeilen)
         Karte(
+          kiFehler: z['ki_falsch'] == null
+              ? null
+              : KiFehler(
+                  falsch: z['ki_falsch'] as String,
+                  warum: z['ki_warum'] as String? ?? '',
+                  heftstelle: z['ki_heftstelle'] as String? ?? ''),
           nr: z['nr'] as int,
           frage: z['frage'] as String,
           antworten: _texte(z['antworten']),
+          beleg: z['beleg'] as String?,
           medien: z['medien'] as String?,
           luecken: _texte(z['luecken']),
           falsch: _texte(z['falsch']),
@@ -363,8 +423,8 @@ class Ablage {
       final alt = paket == null
           ? const <Liste>[]
           : [
-              for (final z in await txn.query('liste',
-                  where: 'paket = ?', whereArgs: [paket]))
+              for (final z in await txn
+                  .query('liste', where: 'paket = ?', whereArgs: [paket]))
                 _liste(z)
             ];
       final altRichtung = <int, String>{};
@@ -375,7 +435,8 @@ class Ablage {
             whereArgs: [l.nr],
             orderBy: 'pos',
             limit: 1);
-        altRichtung[l.nr] = k.isEmpty ? '' : (k.first['richtung'] as String? ?? '');
+        altRichtung[l.nr] =
+            k.isEmpty ? '' : (k.first['richtung'] as String? ?? '');
       }
       final hoechste = Sqflite.firstIntValue(
               await txn.rawQuery('SELECT MAX(geladen) FROM liste')) ??
@@ -397,6 +458,8 @@ class Ablage {
           'reihenfolge': e.reihenfolge,
           'heftseite': e.heftseite,
           'dokumente': jsonEncode(e.dokumente),
+          'meldeknopf': e.meldeknopf ? 1 : 0,
+          'versteckte_fehler': e.versteckteFehler ? 1 : 0,
         });
         final b = txn.batch();
         for (var i = 0; i < e.karten.length; i++) {
@@ -406,6 +469,7 @@ class Ablage {
             'pos': i,
             'frage': k.frage,
             'antworten': jsonEncode(k.antworten),
+            'beleg': k.beleg,
             'medien': k.medien,
             'luecken': jsonEncode(k.luecken),
             'falsch': jsonEncode(k.falsch),
@@ -413,6 +477,9 @@ class Ablage {
             'dokument': k.dokument,
             'schluessel': k.schluessel,
             'richtung': k.richtung?.name,
+            'ki_falsch': k.kiFehler?.falsch,
+            'ki_warum': k.kiFehler?.warum,
+            'ki_heftstelle': k.kiFehler?.heftstelle,
           });
         }
         for (var i = 0; i < e.teile.length; i++) {
@@ -441,7 +508,8 @@ class Ablage {
         }
       }
 
-      if (alt.any((l) => l.art == null) && entwuerfe.any((e) => e.art != null)) {
+      if (alt.any((l) => l.art == null) &&
+          entwuerfe.any((e) => e.art != null)) {
         await _sterneUebertragen(
             txn, alt, altRichtung, entwuerfe, gliederung?.themen);
       }
@@ -455,8 +523,8 @@ class Ablage {
                         await txn.rawQuery('SELECT MAX(pos) FROM fach')) ??
                     -1) +
                 1;
-        await txn.insert('fach',
-            {'paket': paket, 'titel': gliederung.titel, 'pos': pos},
+        await txn.insert(
+            'fach', {'paket': paket, 'titel': gliederung.titel, 'pos': pos},
             conflictAlgorithm: ConflictAlgorithm.replace);
         await txn.delete('heft', where: 'paket = ?', whereArgs: [paket]);
         await txn.delete('thema', where: 'paket = ?', whereArgs: [paket]);
@@ -530,9 +598,9 @@ class Ablage {
     String richtungVon(ListenEntwurf e) =>
         e.karten.firstOrNull?.richtung?.name ?? '';
     final datum = DateTime.now().toIso8601String();
-    Future<void> geben(String schluessel) => txn.insert(
-        'stern', {'schluessel': schluessel, 'datum': datum},
-        conflictAlgorithm: ConflictAlgorithm.ignore);
+    Future<void> geben(String schluessel) =>
+        txn.insert('stern', {'schluessel': schluessel, 'datum': datum},
+            conflictAlgorithm: ConflictAlgorithm.ignore);
 
     for (final l in alt.where((l) => istVokabelTitel(l.titel))) {
       final richtung = altRichtung[l.nr] ?? '';
@@ -549,8 +617,8 @@ class Ablage {
         }
       }
       // a pinned old list: the first new list of that direction is pinned
-      final favorit = await txn.query('favorit',
-          where: 'schluessel = ?', whereArgs: [l.schluessel]);
+      final favorit = await txn
+          .query('favorit', where: 'schluessel = ?', whereArgs: [l.schluessel]);
       if (favorit.isNotEmpty && ziele.isNotEmpty) {
         // "first" as the outline shows it: exercise book, topic order, place
         final themenPos = {
@@ -575,7 +643,9 @@ class Ablage {
       for (final s in sterne.where((s) => s.startsWith(vorne))) {
         final seite = s.substring(vorne.length);
         for (final e in ziele) {
-          if (e.dokumente.contains(seite)) await geben('${e.schluessel}#$seite');
+          if (e.dokumente.contains(seite)) {
+            await geben('${e.schluessel}#$seite');
+          }
         }
       }
     }
@@ -597,8 +667,13 @@ class Ablage {
 
   static Future<List<Thema>> themen() async => [
         for (final z in await (await db).query('thema', orderBy: 'paket, pos'))
-          Thema(z['paket'] as String, z['id'] as String, z['heft'] as int,
-              z['nummer'] as String, z['name'] as String, z['anzeige'] as String)
+          Thema(
+              z['paket'] as String,
+              z['id'] as String,
+              z['heft'] as int,
+              z['nummer'] as String,
+              z['name'] as String,
+              z['anzeige'] as String)
       ];
 
   static Future<List<Hervorhebung>> hervorhebungen() async => [
@@ -751,9 +826,16 @@ class Ablage {
   /// Counts per card, by [Karte.lernSchluessel].
   static Future<Map<String, KartenZaehler>> zaehler() async => {
         for (final z in await (await db).query('lernzaehler'))
-          [z['klasse'], z['dokument'], z['schluessel'], z['richtung']]
-              .join('\u001f'): KartenZaehler(z['anzahl'] as int,
-              z['falsch'] as int, z['erster'] as String?, z['letzter'] as String?)
+          [
+            z['klasse'],
+            z['dokument'],
+            z['schluessel'],
+            z['richtung']
+          ].join('\u001f'): KartenZaehler(
+              z['anzahl'] as int,
+              z['falsch'] as int,
+              z['erster'] as String?,
+              z['letzter'] as String?)
       };
 
   /// One answer to a card on [tag]: counts the card and the day.
@@ -766,8 +848,14 @@ class Ablage {
         'richtung': k.richtung?.name ?? '',
       };
       final alt = await txn.query('lernzaehler',
-          where: 'klasse = ? AND dokument = ? AND schluessel = ? AND richtung = ?',
-          whereArgs: [wo['klasse'], wo['dokument'], wo['schluessel'], wo['richtung']]);
+          where:
+              'klasse = ? AND dokument = ? AND schluessel = ? AND richtung = ?',
+          whereArgs: [
+            wo['klasse'],
+            wo['dokument'],
+            wo['schluessel'],
+            wo['richtung']
+          ]);
       if (alt.isEmpty) {
         await txn.insert('lernzaehler', {
           ...wo,
@@ -784,18 +872,25 @@ class Ablage {
               'falsch': (alt.first['falsch'] as int) + (richtig ? 0 : 1),
               'letzter': tag,
             },
-            where: 'klasse = ? AND dokument = ? AND schluessel = ? AND richtung = ?',
-            whereArgs: [wo['klasse'], wo['dokument'], wo['schluessel'], wo['richtung']]);
+            where:
+                'klasse = ? AND dokument = ? AND schluessel = ? AND richtung = ?',
+            whereArgs: [
+              wo['klasse'],
+              wo['dokument'],
+              wo['schluessel'],
+              wo['richtung']
+            ]);
       }
       await _tagAnlegen(txn, tag);
       await txn.rawUpdate(
-          'UPDATE uebungstag SET antworten = antworten + 1 WHERE tag = ?', [tag]);
+          'UPDATE uebungstag SET antworten = antworten + 1 WHERE tag = ?',
+          [tag]);
     });
   }
 
-  static Future<void> _tagAnlegen(DatabaseExecutor d, String tag) => d.insert(
-      'uebungstag', {'tag': tag, 'sekunden': 0, 'antworten': 0},
-      conflictAlgorithm: ConflictAlgorithm.ignore);
+  static Future<void> _tagAnlegen(DatabaseExecutor d, String tag) =>
+      d.insert('uebungstag', {'tag': tag, 'sekunden': 0, 'antworten': 0},
+          conflictAlgorithm: ConflictAlgorithm.ignore);
 
   /// Time with an exercise open, added to the sum of the day.
   static Future<void> zeitAddieren(String tag, int sekunden) async {
@@ -808,7 +903,8 @@ class Ablage {
 
   static Future<List<TagesZeit>> uebungstage() async => [
         for (final z in await (await db).query('uebungstag', orderBy: 'tag'))
-          TagesZeit(z['tag'] as String, z['sekunden'] as int, z['antworten'] as int)
+          TagesZeit(
+              z['tag'] as String, z['sekunden'] as int, z['antworten'] as int)
       ];
 
   /// "Statistik löschen": counts, times, use, sessions, videos and the days
@@ -874,12 +970,12 @@ class Ablage {
   /// those days are dropped.
   static Future<void> nutzungVerdichten(String vorTag) async {
     await (await db).transaction((txn) async {
-      final alt = await txn.query('nutzung',
-          where: 'tag < ?', whereArgs: [vorTag]);
+      final alt =
+          await txn.query('nutzung', where: 'tag < ?', whereArgs: [vorTag]);
       for (final z in alt) {
         final woche = Nutzung.woche(DateTime.parse(z['tag'] as String));
-        await txn.insert('nutzung_woche',
-            {'woche': woche, 'art': z['art'], 'sekunden': 0},
+        await txn.insert(
+            'nutzung_woche', {'woche': woche, 'art': z['art'], 'sekunden': 0},
             conflictAlgorithm: ConflictAlgorithm.ignore);
         await txn.rawUpdate(
             'UPDATE nutzung_woche SET sekunden = sekunden + ? '
@@ -1072,7 +1168,8 @@ class Ablage {
       await d.insert('favorit', {'schluessel': schluessel},
           conflictAlgorithm: ConflictAlgorithm.ignore);
     } else {
-      await d.delete('favorit', where: 'schluessel = ?', whereArgs: [schluessel]);
+      await d
+          .delete('favorit', where: 'schluessel = ?', whereArgs: [schluessel]);
     }
   }
 }

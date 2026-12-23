@@ -132,8 +132,7 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
 
   /// Leaves the results and starts [weiter] from where the exercise was
   /// opened.
-  Future<void> _weitergehen(
-      Future<void> Function(BuildContext) weiter) async {
+  Future<void> _weitergehen(Future<void> Function(BuildContext) weiter) async {
     final navigator = Navigator.of(context);
     navigator.pop();
     await weiter(navigator.context);
@@ -182,7 +181,8 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
     final davor = await Runden.puzzleStand(stempel);
     final danach = await Runden.puzzleTeil(stempel);
     if (!mounted) return;
-    final ziel = vorher < Runden.tagesziel && Runden.heute() >= Runden.tagesziel;
+    final ziel =
+        vorher < Runden.tagesziel && Runden.heute() >= Runden.tagesziel;
     setState(() {
       rundeOk = true;
       puzzleStand = danach;
@@ -205,7 +205,7 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            Text('🧩 Runde geschafft!',
+            Text(Darstellung.text('🧩 Runde geschafft!', 'Runde geschafft'),
                 style: theme.textTheme.titleLarge
                     ?.copyWith(fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
@@ -223,7 +223,7 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
             const SizedBox(height: 12),
             Text(
                 heute >= ziel
-                    ? '✅ Tagesziel erreicht: $heute '
+                    ? '${Darstellung.text('✅ ', '✓ ')}Tagesziel erreicht: $heute '
                         '${heute == 1 ? 'Runde' : 'Runden'} heute'
                     : 'Heute: $heute von $ziel Runden',
                 style: tageszielErreicht
@@ -259,7 +259,9 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            Text('✈️ Gelandet in ${s.stadt}!',
+            Text(
+                Darstellung.text(
+                    '✈️ Gelandet in ${s.stadt}!', 'Stempel: ${s.stadt}'),
                 style: theme.textTheme.titleLarge
                     ?.copyWith(fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
@@ -270,10 +272,11 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: 1),
               duration: const Duration(milliseconds: 700),
-              curve: Curves.easeOutBack,
+              curve: Darstellung.sachlich ? Curves.linear : Curves.easeOutBack,
               builder: (context, t, child) => Opacity(
                 opacity: t.clamp(0.0, 1.0),
-                child: Transform.scale(scale: 2 - t, child: child),
+                child: Transform.scale(
+                    scale: Darstellung.sachlich ? 1 : 2 - t, child: child),
               ),
               child: StempelWidget(stempel: s),
             ),
@@ -292,7 +295,10 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
           color: theme.colorScheme.secondary.withValues(alpha: 0.2),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Text('🎁 Belohnung erreicht: ${b.text}\nZeig das deinen Eltern!',
+        child: Text(
+            Darstellung.text(
+                '🎁 Belohnung erreicht: ${b.text}\nZeig das deinen Eltern!',
+                'Belohnung erreicht: ${b.text}'),
             textAlign: TextAlign.center,
             style: const TextStyle(fontWeight: FontWeight.bold)),
       );
@@ -316,14 +322,15 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
         ));
 
     if (s != null && neueStempel.isEmpty && _schonGestempelt(s)) {
-      text('✅ Für diese Liste hast du schon einen Stempel.');
+      text(Darstellung.text('✅ Für diese Liste hast du schon einen Stempel.',
+          'Für diese Liste gibt es schon einen Stempel.'));
     }
     if (s != null && neuerStern) {
       final k = Wortkasten.stempelFehlt(s.karten, Reise.schwelle);
       text(
           k == 0 || s.geschafft
-              ? 'Teil geschafft! ⭐'
-              : 'Teil geschafft! ⭐ Noch $k ${k == 1 ? 'Karte' : 'Karten'} '
+              ? Darstellung.text('Teil geschafft! ⭐', 'Teil geschafft.')
+              : '${Darstellung.text('Teil geschafft! ⭐', 'Teil geschafft.')} Noch $k ${k == 1 ? 'Karte' : 'Karten'} '
                   'bis zum Stempel der Liste',
           stil: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold));
     }
@@ -339,7 +346,8 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
           : karten.length != s.karten.length
               ? 'In diesem Teil'
               : 'In der ganzen Liste';
-      text('$bezug: ${Wortkasten.gekonntAnzahl(karten)} von ${karten.length} Karten '
+      text(
+          '$bezug: ${Wortkasten.gekonntAnzahl(karten)} von ${karten.length} Karten '
           'gekonnt, davon ${Wortkasten.sicherAnzahl(karten)} schon sicher.\n'
           'Sicher ist eine Karte, wenn sie auch an einem späteren Tag noch '
           'richtig ist. Ab 90 % sicher gibt es den Stempel '
@@ -347,7 +355,8 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
     }
     final naechste = Reise.naechsteBelohnung();
     if (naechste != null) {
-      text('Noch ${naechste.stempel - Reise.stempel.length} Stempel bis: '
+      text(
+          'Noch ${naechste.stempel - Reise.stempel.length} Stempel bis: '
           '${naechste.text}',
           stil: theme.textTheme.bodySmall);
     }
@@ -359,7 +368,8 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
   List<Widget> _knoepfe(BuildContext context, Liste? naechsteListe,
       Vorschlag? naechsterVorschlag) {
     final pruefSeite = widget.geprueft ? null : widget.pruefen?.call();
-    final wege = <({Key? key, IconData icon, String text, VoidCallback aktion})>[
+    final wege =
+        <({Key? key, IconData icon, String text, VoidCallback aktion})>[
       if (pruefSeite != null)
         (
           key: const ValueKey('jetzt-pruefen'),
@@ -389,19 +399,19 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
           key: const ValueKey('naechste-liste'),
           icon: Icons.arrow_forward,
           text: 'Nächste Liste: ${naechsteListe.anzeigeTitel}',
-          aktion: () =>
-              _weitergehen((c) => rundeDerListe(c, naechsteListe)),
+          aktion: () => _weitergehen((c) => rundeDerListe(c, naechsteListe)),
         ),
       if (naechsterVorschlag != null)
         (
           key: const ValueKey('naechster-vorschlag'),
           icon: Icons.today,
           text: 'Heute dran: ${naechsterVorschlag.text}',
-          aktion: () => _weitergehen(
-              (c) => vorschlagOeffnen(c, naechsterVorschlag)),
+          aktion: () =>
+              _weitergehen((c) => vorschlagOeffnen(c, naechsterVorschlag)),
         ),
     ];
-    Widget knopf(({Key? key, IconData icon, String text, VoidCallback aktion}) w,
+    Widget knopf(
+            ({Key? key, IconData icon, String text, VoidCallback aktion}) w,
             bool gross) =>
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -438,7 +448,8 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final gesamt = widget.richtig.length + widget.zumUeben.length;
-    final prozent = gesamt == 0 ? 0 : (widget.richtig.length * 100 / gesamt).round();
+    final prozent =
+        gesamt == 0 ? 0 : (widget.richtig.length * 100 / gesamt).round();
     return Scaffold(
       appBar: AppBar(title: const Text('Ergebnis')),
       body: Stack(
@@ -469,7 +480,9 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
               ..._knoepfe(context, naechsteListe, naechsterVorschlag),
               const SizedBox(height: 12),
               if (widget.richtig.isNotEmpty) ...[
-                Text('${widget.richtig.length} richtig 😊👏',
+                Text(
+                    Darstellung.text('${widget.richtig.length} richtig 😊👏',
+                        '${widget.richtig.length} richtig'),
                     style: theme.textTheme.titleMedium),
                 for (final k in widget.richtig) KartenUebersicht(k),
                 const SizedBox(height: 16),
@@ -480,11 +493,12 @@ class _ErgebnisSeiteState extends State<ErgebnisSeite>
                 for (final k in widget.zumUeben)
                   KartenUebersicht(k,
                       onAendern: probeListe?.istProbe == true
-                          ? (k) => KarteAendernSeite.oeffnen(
-                              context, probeListe!, k)
+                          ? (k) =>
+                              KarteAendernSeite.oeffnen(context, probeListe!, k)
                           : null),
               ] else
-                Text('Alles richtig! 🎉', style: theme.textTheme.titleMedium),
+                Text(Darstellung.text('Alles richtig! 🎉', 'Alles richtig'),
+                    style: theme.textTheme.titleMedium),
             ],
           ),
           Align(

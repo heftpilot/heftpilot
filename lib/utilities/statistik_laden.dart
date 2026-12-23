@@ -1,6 +1,7 @@
 import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/gliederung.dart';
 import 'package:heftpilot/daten/zaehler.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/runden.dart';
 import 'package:heftpilot/utilities/statistik.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
@@ -48,7 +49,7 @@ class StatistikDaten {
     final stand = <int, List<KarteStand>>{};
     for (final l in alle) {
       stand[l.nr] = [
-        for (final k in await Ablage.karten(l.nr))
+        for (final k in await Ablage.karten(l.nr, ohneKi: Meldungen.ohneKi(l)))
           KarteStand(k, Wortkasten.fach(k), Wortkasten.faellig(k, jetzt: heute),
               zaehler[k.lernSchluessel] ?? KartenZaehler.keiner)
       ];

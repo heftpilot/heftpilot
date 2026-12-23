@@ -5,13 +5,21 @@
 > notebooks**: vocabulary, questions on notebook entries, mental arithmetic –
 > offline, without an account, without ads, with a reading and spelling aid
 > and a passport with stamps as a reward. Contents come from the class's
-> content server or from files. Heftpilot is made for German schools;
+> content server or from files. **Children learn to check the AI:** the
+> notebook is the original, they report cards that do not match it and find
+> AI mistakes hidden on purpose. Heftpilot is made for German schools;
 > identifiers and texts use German domain terms on purpose, comments are in
 > English – see the [glossary](GLOSSARY.md). Licence: Apache-2.0.
 
 Lern-App für Schülerinnen und Schüler, die mit den Inhalten **aus ihren
 eigenen Schulheften** übt: Vokabeln, Fragen zu Hefteinträgen, später
 Einmaleins und Lernwörter. Offline, ohne Konto, ohne Werbung.
+
+**Kinder prüfen die KI:** Das Heft ist das Original, die KI liefert nur eine
+Abschrift, die Fehler haben kann. Mit „Hier stimmt was nicht“ meldet das Kind
+eine Karte, die nicht zu seinem Heft passt. Schalten die Eltern „Versteckte
+KI-Fehler“ ein, steckt in manchen Übungen absichtlich ein Fehler, den es mit dem
+Heft findet. Mit einer KI chattet das Kind nie.
 
 ## Unterstützen
 
@@ -76,6 +84,44 @@ QuizFlow bleibt im Repository erhalten.
 - **Eltern-Bereich:** eine kurze Hauptseite mit Zeilen für Heftseiten
   pflegen, Meine Klassen, Fortschritt, Belohnungen, Üben, Inhalte und Fächer
   sowie Hilfe und Sicherheit; jede öffnet eine eigene Seite.
+- **Elternkonto an der letzten Stelle** (ab Version 26.12.3): „Heftseiten
+  pflegen“ öffnet das Elternkonto wieder auf der Seite, auf der man zuletzt
+  war, und an derselben Stelle (Scrollposition; ein Sprungziel wie
+  `#zeile-…` geht vor) – höchstens 12 Stunden lang, danach wieder auf der
+  Übersicht. Gemerkt wird nur auf dem Gerät (Einstellungen, je Konto und
+  Klasse), nur Seiten des Kontos, keine Anmeldung, Bestätigung, Links mit
+  Token, Downloads oder Dateien; einmalige Meldungen (`ok`, `fehler`,
+  `r_…` für „rückgängig“) fallen aus der Adresse. Ein Link aus der App (z. B.
+  zu einem Entwurf) geht vor; antwortet die gemerkte Seite mit einem Fehler,
+  wird sie vergessen. Zur Übersicht führt der Link „Übersicht“ im Kopf der
+  Seite.
+- **Fehler melden** (ab Version 26.12.2, im Eltern-Bereich unter „Hilfe und
+  Sicherheit“ ein- und ausschaltbar, Standard an): Nach der Antwort kann das
+  Kind „Hier stimmt was nicht“ antippen (Auswahl, Lücke, Schreiben,
+  Karteikarte) und einen von vier festen Gründen wählen, kein Freitext. Die
+  Meldung ändert weder Lernstand noch Stempel und bleibt auf dem Gerät
+  (Tabelle `meldung`: Kennung (UUID), Klasse, Karte, Liste, Paketversion,
+  Grund, Datum – kein Name, keine Antwort des Kindes; je Karte und
+  Paketversion einmal). Unter „Gemeldete Fehler“ sehen die Eltern sie, löschen
+  einzelne und geben den Rest als Datei (Format `heftpilot-meldungen`, für das
+  Elternkonto), als Text oder per „Per Mail senden“ weiter; die App sendet
+  nichts selbst. „Im Elternkonto einreichen“ öffnet die Seite des Kontos im
+  Browser (nur die Klasse steht im Link, nie die Meldungen); dort wählen die
+  Eltern die geteilte Datei aus. Die Moderatoren bestätigen oder verwerfen die
+  Meldung; die App holt das aus `meldungen.json` der Klasse (höchstens einmal
+  je Stunde, nur wenn Meldungen vorliegen) und zeigt dem Kind einmal „Du
+  hattest recht!“ bzw. „Diesmal stimmte es doch“.
+  Pro Liste lässt sich der Knopf im Paket mit `meldeknopf: false` abschalten.
+  **Versteckte KI-Fehler** (ab 26.12.4, Eltern-Schalter, Standard aus):
+  Listen mit `versteckte_fehler: true` können Karten mit `ki_fehler`
+  (`falsch`, `warum`, `heftstelle`) tragen; die Karte hat ihre richtige
+  Antwort. Ist der Schalter an, zeigt die App stattdessen die falsche; das
+  Kind soll sie mit dem Heft vergleichen. Tippt es auf „Hier stimmt was
+  nicht“, kommt „Gut erkannt!“ mit Lösung, Grund und Heftstelle (keine
+  Meldung gespeichert); sonst steht die Lösung beim Weiter. Solche Karten
+  ändern nie Lernstand, Statistik oder Belohnungen und kommen nur in
+  Auswahl und Karteikarten vor, nicht beim Schreiben. Entwürfe aus dem Moderatoren-Versuch (Probe)
+  lassen sich nicht melden.
 - **Lernhilfe** (Eltern-Bereich, ein- und ausschaltbar, Standard an) für
   alle, denen Lesen und Schreiben noch schwerfällt:
   - eine von mehreren Bedeutungen reicht („unheimlich, gruselig“),

@@ -1,15 +1,21 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/widgets/probe_stift.dart';
 import 'package:heftpilot/daten/listenstand.dart';
+import 'package:heftpilot/utilities/darstellung.dart';
 import 'package:heftpilot/utilities/breite.dart';
+import 'package:heftpilot/utilities/meldungen.dart';
 import 'package:heftpilot/utilities/pruefung.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
 import 'package:heftpilot/utilities/vorlesen.dart';
 import 'package:heftpilot/utilities/wortkasten.dart';
+import 'package:heftpilot/widgets/beleg_zeile.dart';
 import 'package:heftpilot/widgets/deko.dart';
 import 'package:heftpilot/widgets/ergebnis_seite.dart';
 import 'package:heftpilot/widgets/medien_anzeige.dart';
+import 'package:heftpilot/widgets/melde_knopf.dart';
 
 /// Checked exercises for subject cards.
 enum PruefArt {
@@ -62,6 +68,10 @@ class _PruefenPageState extends State<PruefenPage>
   final Map<Karte, MehrfachAuswahl> mehrfach = {};
   List<Karte> runde = [];
   final List<Karte> falsch = [];
+
+  /// Cards with a deliberately wrong answer the child found by tapping
+  /// "Hier stimmt was nicht".
+  final Set<Karte> kiErkannt = {};
   int index = 0;
   bool geladen = false;
 
@@ -123,14 +133,31 @@ class _PruefenPageState extends State<PruefenPage>
         }
       }
     }
+    // cards with a deliberately wrong answer: asked as a choice like the
+    // others, mixed into the round, but never counted and never an option
+    // for other cards
+    final kiRunde = <Karte>[];
+    if (widget.art == PruefArt.auswahl) {
+      for (final w in await Meldungen.kiKartenFuer(widget.stand?.liste)) {
+        final a = auswahlFuer(w, w.antwortText, liste);
+        if (a != null) {
+          auswahl[w] = a;
+          kiRunde.add(w);
+        }
+      }
+    }
     if (!mounted) return;
     setState(() {
       runde = Wortkasten.videoZuerst(widget.stand != null
           ? Wortkasten.runde(moeglich)
           : ([...moeglich]..shuffle()));
+      for (final w in kiRunde) {
+        runde.insert(Random().nextInt(runde.length + 1), w);
+      }
       geladen = true;
       _neueKarte();
     });
+    if (mounted) await KiHinweis.einmalSagen(context);
   }
 
   void _neueKarte() {
@@ -152,7 +179,9 @@ class _PruefenPageState extends State<PruefenPage>
     } else {
       Wortkasten.nurZaehlen(karte, richtig); // repeat round: statistics only
     }
-    if (!richtig && !falsch.contains(karte)) falsch.add(karte);
+    if (!richtig && !karte.kiAktiv && !falsch.contains(karte)) {
+      falsch.add(karte);
+    }
   }
 
   void _waehlen(String option) {
@@ -207,8 +236,12 @@ class _PruefenPageState extends State<PruefenPage>
   final _weiterKey = GlobalKey();
   bool _gerollt = false;
 
-  void _weiter() {
+  Future<void> _weiter() async {
     _gerollt = false;
+    if (karte.kiAktiv && !kiErkannt.contains(karte)) {
+      await KiHinweis.achtungZeigen(context, karte);
+      if (!mounted) return;
+    }
     if (index + 1 < runde.length) {
       setState(() {
         index++;
@@ -216,7 +249,8 @@ class _PruefenPageState extends State<PruefenPage>
       });
       return;
     }
-    final richtig = runde.where((w) => !falsch.contains(w)).toList();
+    final richtig =
+        runde.where((w) => !w.kiAktiv && !falsch.contains(w)).toList();
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (context) => ErgebnisSeite(
         richtig: richtig,
@@ -327,7 +361,15 @@ class _PruefenPageState extends State<PruefenPage>
               if (widget.art == PruefArt.auswahl) ..._auswahl(theme),
               if (widget.art == PruefArt.luecke) ..._luecke(theme),
               if (ausgewertet) ...[
-                const SizedBox(height: 16),
+                BelegZeile(karte: karte),
+                const SizedBox(height: 8),
+                MeldeKnopf(
+                    key: ValueKey(karte),
+                    karte: karte,
+                    onKiErkannt: () => setState(() => kiErkannt.add(karte))),
+                if (kiErkannt.contains(karte))
+                  KiAufloesung(karte: karte, erkannt: true),
+                const SizedBox(height: 8),
                 FilledButton.icon(
                   key: _weiterKey,
                   autofocus: true,
@@ -364,7 +406,9 @@ class _PruefenPageState extends State<PruefenPage>
 
   Widget _nochNicht(String text) => Text(text,
       style: TextStyle(
-          color: Colors.orange[800], fontWeight: FontWeight.bold, fontSize: 18));
+          color: Colors.orange[800],
+          fontWeight: FontWeight.bold,
+          fontSize: 18));
 
   List<Widget> _mehrfach(ThemeData theme) {
     final m = mehrfach[karte]!;
@@ -400,7 +444,8 @@ class _PruefenPageState extends State<PruefenPage>
               clipBehavior: Clip.antiAlias,
               child: CheckboxListTile(
                 value: angekreuzt.contains(o),
-                onChanged: ausgewertet ? null : (v) => _ankreuzen(o, v ?? false),
+                onChanged:
+                    ausgewertet ? null : (v) => _ankreuzen(o, v ?? false),
                 controlAffinity: ListTileControlAffinity.leading,
                 title: Text(o,
                     style: TextStyle(
@@ -421,7 +466,7 @@ class _PruefenPageState extends State<PruefenPage>
           label: const Text('Prüfen', style: TextStyle(fontSize: 17)),
         )
       else if (e.richtig)
-        _richtig('Richtig! 😊👏')
+        _richtig(Darstellung.text('Richtig! 😊👏', 'Richtig.'))
       else ...[
         _nochNicht('Noch nicht ganz.'),
         if (e.fehlend.isNotEmpty)
@@ -457,12 +502,15 @@ class _PruefenPageState extends State<PruefenPage>
                 disabledForegroundColor: theme.colorScheme.onSurface,
                 minimumSize: const Size.fromHeight(56),
                 alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 backgroundColor: !ausgewertet
                     ? null
                     : o == a.richtig
                         ? Colors.green.withValues(alpha: 0.25)
-                        : (o == gewaehlt ? Colors.red.withValues(alpha: 0.25) : null),
+                        : (o == gewaehlt
+                            ? Colors.red.withValues(alpha: 0.25)
+                            : null),
               ),
               onPressed: ausgewertet ? null : () => _waehlen(o),
               child: Text(o, style: const TextStyle(fontSize: 18)),
@@ -471,7 +519,7 @@ class _PruefenPageState extends State<PruefenPage>
       ]),
       if (ausgewertet)
         gewaehlt == a.richtig
-            ? _richtig("Richtig! 😊👏")
+            ? _richtig(Darstellung.text("Richtig! 😊👏", "Richtig."))
             : _nochNicht("Noch nicht ganz – richtig ist: ${a.richtig}"),
       // yes/no: the full answer explains why
       if (ausgewertet && (a.richtig == 'Ja' || a.richtig == 'Nein'))
@@ -495,7 +543,8 @@ class _PruefenPageState extends State<PruefenPage>
             text: l.luecken[i],
             style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: lueckenOk![i] ? Colors.green[700] : Colors.orange[800])));
+                color:
+                    lueckenOk![i] ? Colors.green[700] : Colors.orange[800])));
       } else if (i < eingaben.length) {
         spans.add(TextSpan(
             text: eingaben[i],
@@ -514,17 +563,20 @@ class _PruefenPageState extends State<PruefenPage>
     final rueckmeldung = <Widget>[];
     if (lueckenOk != null) {
       if (lueckenOk!.every((x) => x) && lueckenGenau.every((x) => x)) {
-        rueckmeldung.add(_richtig("Richtig! 😊👏"));
+        rueckmeldung
+            .add(_richtig(Darstellung.text("Richtig! 😊👏", "Richtig.")));
       }
       for (var i = 0; i < n; i++) {
         if (!lueckenOk![i]) {
           rueckmeldung.add(_nochNicht("Noch nicht ganz – so schreibt man es:"));
           rueckmeldung.add(Text(l.luecken[i],
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)));
+              style:
+                  const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)));
           rueckmeldung.add(Text("Du hast geschrieben: ${eingaben[i]}",
               style: theme.textTheme.bodyMedium));
         } else if (!lueckenGenau[i]) {
-          rueckmeldung.add(_richtig("Richtig! 👍"));
+          rueckmeldung
+              .add(_richtig(Darstellung.text("Richtig! 👍", "Richtig.")));
           rueckmeldung.add(Text("So schreibt man es genau: ${l.luecken[i]}",
               style: const TextStyle(fontSize: 18)));
         }

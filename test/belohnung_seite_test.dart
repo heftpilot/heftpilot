@@ -204,7 +204,7 @@ void main() {
             geprueft: true,
             nochmal: () => const SizedBox())));
     await warten(t);
-    expect(find.text('🧩 Runde geschafft!'), findsOneWidget);
+    expect(find.text('Runde geschafft'), findsOneWidget);
     expect(find.textContaining('Stadt-Erkundung'), findsNothing);
   });
 

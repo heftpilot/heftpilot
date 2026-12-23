@@ -36,7 +36,9 @@ class ElternkontoSeite extends StatefulWidget {
   final void Function(VerbindenCode)? onVerbinden;
 
   /// Page to open after signing in, relative to [start] (e.g.
-  /// `entwuerfe/<id>`: the draft to approve); null: the start page.
+  /// `entwuerfe/<id>`: the draft to approve); null: the page the parents
+  /// were last on (within 12 hours, scrolled as they left it), else the
+  /// start page.
   final String? weiter;
   /// The access of the app; with it the account signs in by itself.
   final ServerZugang? zugang;
@@ -51,7 +53,8 @@ class ElternkontoSeite extends StatefulWidget {
   State<ElternkontoSeite> createState() => _ElternkontoSeiteState();
 }
 
-class _ElternkontoSeiteState extends State<ElternkontoSeite> {
+class _ElternkontoSeiteState extends State<ElternkontoSeite>
+    with WidgetsBindingObserver {
   late final WebViewController web;
   int fortschritt = 0;
   bool zurueckMoeglich = false;
@@ -64,10 +67,14 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(NavigationDelegate(
         onNavigationRequest: (r) {
+          // the page is left (or something opens over it): keep how far it
+          // was scrolled
+          if (r.isMainFrame) _scrollMerken();
           switch (Elternkonto.ziel(r.url,
               start: widget.start, hauptseite: r.isMainFrame)) {
             case KontoZiel.app:
@@ -106,20 +113,51 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
         },
         onWebResourceError: (e) {
           if (!mounted) return;
+          // only a failed page counts, not a picture or a frame on it
+          final hauptseite = e.isForMainFrame ?? true;
+          if (hauptseite) {
+            // no network: the remembered page stays kept for next time,
+            // only its scroll position is not restored now
+            _gemerktLaedt = null;
+            _scrollZiel = null;
+          }
           setState(() {
             laedt = false;
-            // only a failed page counts, not a picture or a frame on it
-            if (e.isForMainFrame ?? true) keineVerbindung = true;
+            if (hauptseite) keineVerbindung = true;
           });
         },
-        onUrlChange: (_) => standLesen(),
-        onPageFinished: (_) {
+        // the remembered page answers with an error (gone, no longer
+        // allowed): forget it and start on the overview
+        onHttpError: (e) {
+          final ziel = _gemerktLaedt;
+          final uri = e.response?.uri ?? e.request?.uri;
+          if (ziel == null ||
+              uri == null ||
+              (e.response?.statusCode ?? 0) < 400 ||
+              !Elternkonto.gleicheSeite(uri, ziel)) {
+            return;
+          }
+          _gemerktLaedt = null;
+          _scrollZiel = null;
+          _verworfen = ziel;
+          _stelleVergessen();
+          web.loadRequest(widget.start);
+        },
+        onUrlChange: (c) {
+          _folge++;
+          _stelleMerken(c.url);
+          standLesen();
+        },
+        onPageFinished: (url) {
           if (mounted) setState(() => laedt = false);
           final danach = _danach;
           if (danach != null) {
             _danach = null;
             web.loadRequest(danach);
+          } else {
+            _scrollWiederherstellen(url);
           }
+          _stelleMerken(url);
           standLesen();
           web.runJavaScript(_teilenSkript);
         },
@@ -250,9 +288,18 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
     // entry of the account only (the server then sets the session cookie)
     final z = widget.zugang;
     final anmelden = Elternkonto.anmeldeAdresse(z, widget.start);
-    final weiter = widget.weiter == null
-        ? null
-        : widget.start.resolve(widget.weiter!);
+    // a link from the app wins; else the page the parents were last on
+    // (within 12 hours), else the start page
+    final erste = Elternkonto.ersteSeite(
+        start: widget.start,
+        weiter: widget.weiter,
+        gemerkt: widget.weiter == null ? await _stelleLesen() : null,
+        jetzt: DateTime.now());
+    final weiter = erste?.adresse;
+    if (erste?.scrollY case final y?) {
+      _gemerktLaedt = erste!.adresse;
+      _scrollZiel = y;
+    }
     if (anmelden != null && z != null) {
       // after the sign-in page the wanted page follows (see onPageFinished)
       _danach = weiter;
@@ -353,6 +400,135 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
     }
   }
 
+  // ------------------------------------------- last page and scroll position
+
+  /// Key of the remembered page; null without an access (then the page is
+  /// only for signing in or connecting, nothing to come back to).
+  String? get _schluessel => widget.zugang == null
+      ? null
+      : Elternkonto.stelleSchluessel(widget.start, widget.zugang);
+
+  /// The remembered page being opened (until it has finished loading).
+  Uri? _gemerktLaedt;
+
+  /// How far to scroll the remembered page once it has loaded.
+  double? _scrollZiel;
+
+  /// A remembered page that answered with an error: not kept again.
+  Uri? _verworfen;
+
+  /// The page last written, so that the same page is not written twice.
+  Uri? _zuletztGemerkt;
+
+  /// Counts the address changes: a scroll position read for an earlier page
+  /// is not written over a newer one.
+  int _folge = 0;
+
+  Future<KontoStelle?> _stelleLesen() async {
+    final schluessel = _schluessel;
+    if (schluessel == null) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return KontoStelle.fromJson(prefs.getString(schluessel));
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Keeps [url] as the page to reopen (if it is one, see
+  /// [Elternkonto.merkbar]), with [scrollY]; without it from the top, and a
+  /// page just written is not written again.
+  Future<void> _stelleMerken(String? url, {double? scrollY}) async {
+    final schluessel = _schluessel;
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (schluessel == null || uri == null) return;
+    final adresse = Elternkonto.merkbar(uri, widget.start);
+    if (adresse == null) return;
+    if (scrollY == null && adresse == _zuletztGemerkt) return;
+    bool verworfen() =>
+        _verworfen != null && Elternkonto.gleicheSeite(adresse, _verworfen!);
+    if (verworfen()) return;
+    _zuletztGemerkt = adresse;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (verworfen()) return; // the error came meanwhile
+      await prefs.setString(
+          schluessel,
+          KontoStelle(adresse, scrollY: scrollY ?? 0, zeit: DateTime.now())
+              .toJson());
+    } on Object {
+      // without it the account simply starts on its overview
+    }
+  }
+
+  Future<void> _stelleVergessen() async {
+    final schluessel = _schluessel;
+    if (schluessel == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(schluessel);
+    } on Object {
+      // nothing to do
+    }
+  }
+
+  /// Reads how far the current page is scrolled and keeps it with the page
+  /// (leaving it, closing, the app going to the background). Not while the
+  /// remembered page is still being opened: it would be kept at the top.
+  Future<void> _scrollMerken() async {
+    if (_schluessel == null || _gemerktLaedt != null) return;
+    final folge = _folge;
+    try {
+      final url = await web.currentUrl();
+      final r = await web.runJavaScriptReturningResult('window.scrollY');
+      final y = r is num ? r.toDouble() : double.tryParse('$r');
+      // another page came meanwhile: its own address is kept already
+      if (y == null || folge != _folge) return;
+      await _stelleMerken(url, scrollY: y < 0 ? 0 : y);
+    } on Object {
+      // the web view is gone or has no page
+    }
+  }
+
+  /// Once the remembered page has loaded: back to where it was scrolled to.
+  /// An anchor (`#zeile-…`) leads there by itself; another page (the
+  /// sign-in, when the session has ended) is not scrolled.
+  void _scrollWiederherstellen(String url) {
+    final ziel = _gemerktLaedt;
+    final y = _scrollZiel;
+    final uri = Uri.tryParse(url);
+    // an empty page of the web view before the first load does not count
+    if (ziel == null || uri == null || uri.host != ziel.host) return;
+    _gemerktLaedt = null;
+    _scrollZiel = null;
+    if (!Elternkonto.gleicheSeite(uri, ziel) ||
+        ziel.fragment.isNotEmpty ||
+        y == null ||
+        y <= 0) {
+      return;
+    }
+    // pictures may still make the page longer: once more a moment later,
+    // unless it has been scrolled meanwhile
+    final n = y.round();
+    web.runJavaScript('(function(){window.scrollTo(0,$n);'
+        'if(window.scrollY<$n-10)setTimeout(function(){'
+        'if(window.scrollY<10)window.scrollTo(0,$n);},400);})();');
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _scrollMerken();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   Future<void> standLesen() async {
     final zurueck = await web.canGoBack();
     final url = await web.currentUrl();
@@ -432,14 +608,21 @@ class _ElternkontoSeiteState extends State<ElternkontoSeite> {
     return PopScope(
       canPop: !zurueckMoeglich,
       onPopInvokedWithResult: (geschlossen, _) {
-        if (!geschlossen) web.goBack();
+        if (!geschlossen) {
+          web.goBack();
+        } else {
+          _scrollMerken();
+        }
       },
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
             icon: const Icon(Icons.close),
             tooltip: 'Schließen',
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () {
+              _scrollMerken();
+              Navigator.of(context).pop();
+            },
           ),
           title: const Text('Heftseiten'),
           actions: [

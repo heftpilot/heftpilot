@@ -32,10 +32,16 @@ class ListenEntwurf {
   final int? reihenfolge;
   final int? heftseite;
 
+  /// See [Liste.meldeknopf] and [Liste.versteckteFehler].
+  final bool meldeknopf;
+  final bool versteckteFehler;
+
   /// Key given when two lists of one load would have the same.
   final String? _eigenerSchluessel;
 
   const ListenEntwurf({
+    this.meldeknopf = true,
+    this.versteckteFehler = false,
     required this.titel,
     required this.beschreibung,
     required this.datum,
@@ -68,6 +74,8 @@ class ListenEntwurf {
         thema: thema,
         reihenfolge: reihenfolge,
         heftseite: heftseite,
+        meldeknopf: meldeknopf,
+        versteckteFehler: versteckteFehler,
         schluessel: neu,
       );
 
@@ -94,6 +102,8 @@ ListenEntwurf listeLesen(String text, {String klasse = '', String? name}) {
   final titel = _text(daten['title']) ?? '';
   final dokumentOhneServer = '$eigenesDokument$titel';
 
+  // cards with a deliberately wrong answer only count in a list that says so
+  final versteckteFehler = daten['versteckte_fehler'] == true;
   final karten = <Karte>[];
   for (final w in _liste(daten['words'])) {
     if (w is! Map) continue;
@@ -105,9 +115,16 @@ ListenEntwurf listeLesen(String text, {String klasse = '', String? name}) {
     // multiple choice: older apps show the joined answer, this one the list
     final richtig = _texte(w['richtig']);
     karten.add(Karte(
+      kiFehler: versteckteFehler &&
+              richtig.length < 2 &&
+              _texte(w['luecken']).isEmpty &&
+              _texte(w['falsch']).isEmpty
+          ? _kiFehler(w['ki_fehler'])
+          : null,
       frage: frage,
       antworten: richtig.length >= 2 ? richtig : _antworten(w),
       richtig: richtig.length >= 2 ? richtig : const [],
+      beleg: _text(w['beleg']),
       medien: _jsonText(w['medien']),
       luecken: _texte(w['luecken']),
       falsch: _texte(w['falsch']),
@@ -145,7 +162,21 @@ ListenEntwurf listeLesen(String text, {String klasse = '', String? name}) {
     karten: karten,
     teile: teile,
     klasse: klasse,
+    meldeknopf: daten['meldeknopf'] != false,
+    versteckteFehler: versteckteFehler,
   );
+}
+
+/// `{"falsch": …, "warum": …, "heftstelle": …}`; null without a wrong
+/// answer to show (then the card is an ordinary one).
+KiFehler? _kiFehler(Object? wert) {
+  if (wert is! Map) return null;
+  final falsch = _text(wert['falsch'])?.trim() ?? '';
+  if (falsch.isEmpty) return null;
+  return KiFehler(
+      falsch: falsch,
+      warum: _text(wert['warum']) ?? '',
+      heftstelle: _text(wert['heftstelle']) ?? '');
 }
 
 String _fehler(String? name, String was) =>
@@ -186,7 +217,10 @@ List<String> _texte(Object? wert) {
     }
   }
   if (w is! List) return const [];
-  return [for (final e in w) if (e != null) '$e'];
+  return [
+    for (final e in w)
+      if (e != null) '$e'
+  ];
 }
 
 /// Structured values (media, worksheets) are stored as JSON text; older

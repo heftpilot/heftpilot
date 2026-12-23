@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:heftpilot/utilities/breite.dart';
 import 'package:heftpilot/widgets/einstellungen_seite.dart';
 import 'package:heftpilot/widgets/pass_page.dart';
@@ -38,8 +40,41 @@ class _RahmenState extends State<Rahmen> {
     if (i != bereich) setState(() => bereich = i);
   }
 
+  /// When "back" was pressed last on Android; a second press within
+  /// [_beendenFenster] leaves the app.
+  DateTime? _zurueckGedrueckt;
+  static const _beendenFenster = Duration(seconds: 2);
+
+  /// Android only: "back" on the main screen asks once by a short note and
+  /// leaves the app with the second press. No dialog, so a child that just
+  /// wants out is not held up.
+  void _zurueck(bool didPop, Object? result) {
+    if (didPop) return;
+    final jetzt = DateTime.now();
+    final zuletzt = _zurueckGedrueckt;
+    if (zuletzt != null && jetzt.difference(zuletzt) < _beendenFenster) {
+      SystemNavigator.pop();
+      return;
+    }
+    _zurueckGedrueckt = jetzt;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+          duration: _beendenFenster,
+          content: Text('Noch einmal zurück zum Beenden')));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    return PopScope(
+      canPop: !android,
+      onPopInvokedWithResult: _zurueck,
+      child: _rahmen(context),
+    );
+  }
+
+  Widget _rahmen(BuildContext context) {
     // a fresh page on every switch: current numbers, scrolled to the top
     final seite = KeyedSubtree(
       key: ValueKey(bereich),

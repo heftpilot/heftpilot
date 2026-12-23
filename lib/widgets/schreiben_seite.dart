@@ -7,6 +7,7 @@ import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/inhalt.dart';
 import 'package:heftpilot/widgets/probe_stift.dart';
 import 'package:heftpilot/daten/listenstand.dart';
+import 'package:heftpilot/utilities/darstellung.dart';
 import 'package:heftpilot/utilities/lernhilfe.dart';
 import 'package:heftpilot/utilities/nutzung.dart';
 import 'package:heftpilot/utilities/vorlesen.dart';
@@ -16,6 +17,8 @@ import 'package:heftpilot/widgets/deko.dart';
 import 'package:heftpilot/widgets/ergebnis_seite.dart';
 import 'package:heftpilot/widgets/karteikarten_seite.dart';
 import 'package:heftpilot/widgets/medien_anzeige.dart';
+import 'package:heftpilot/widgets/beleg_zeile.dart';
+import 'package:heftpilot/widgets/melde_knopf.dart';
 
 /// State of a writing round, kept per chapter so an interrupted round goes
 /// on with the same cards, the same order and the same counts. Cards are
@@ -56,7 +59,8 @@ class SchreibStand {
         final i = frei.indexWhere((k) => k.lernSchluessel == s);
         gefunden.add(i < 0 ? null : frei.removeAt(i));
       }
-      if (offen.any((i) => i < 0 || i >= gefunden.length || gefunden[i] == null)) {
+      if (offen
+          .any((i) => i < 0 || i >= gefunden.length || gefunden[i] == null)) {
         return null;
       }
       // drop cards that are gone, renumber the rest
@@ -68,8 +72,10 @@ class SchreibStand {
           karten.add(gefunden[i]!);
         }
       }
-      List<int> umrechnen(List<int> l) =>
-          [for (final i in l) if (neu.containsKey(i)) neu[i]!];
+      List<int> umrechnen(List<int> l) => [
+            for (final i in l)
+              if (neu.containsKey(i)) neu[i]!
+          ];
       return SchreibStand(
           karten, umrechnen(offen), umrechnen(falsch), umrechnen(bewertet));
     } catch (_) {
@@ -144,8 +150,7 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
   final fokus = FocusNode();
   ScaffoldMessengerState? _meldungen;
 
-  String? get _rundenSchluessel =>
-      widget.stand?.rundenSchluessel(widget.teil);
+  String? get _rundenSchluessel => widget.stand?.rundenSchluessel(widget.teil);
 
   Karte get karte => offen.first;
 
@@ -170,7 +175,8 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
     final schluessel = _rundenSchluessel;
     final gemerkt = schluessel == null
         ? null
-        : SchreibStand.lesen(await Ablage.rundeLesen(schluessel), widget.karten);
+        : SchreibStand.lesen(
+            await Ablage.rundeLesen(schluessel), widget.karten);
     if (!mounted) return;
     if (gemerkt != null) {
       final k = gemerkt.karten;
@@ -225,10 +231,11 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
     }
     await Ablage.rundeSetzen(
         schluessel,
-        SchreibStand(r, [for (final k in offen) r.indexOf(k)],
-                [for (final k in falsch) r.indexOf(k)],
-                [for (final k in bewertet) r.indexOf(k)])
-            .alsText());
+        SchreibStand(
+            r,
+            [for (final k in offen) r.indexOf(k)],
+            [for (final k in falsch) r.indexOf(k)],
+            [for (final k in bewertet) r.indexOf(k)]).alsText());
   }
 
   /// Shows the card on top (or the result when the round is done).
@@ -375,9 +382,8 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
   void _ausDemKopfPruefen() {
     final text = eingabe.text.trim();
     final eigene = [for (final i in _benoetigt) karte.antworten[i]];
-    final r = text.isEmpty
-        ? const Pruefung(-1, false, null)
-        : pruefen(text, eigene);
+    final r =
+        text.isEmpty ? const Pruefung(-1, false, null) : pruefen(text, eigene);
     if (!r.richtig) {
       _aufdecken(text);
       return;
@@ -409,7 +415,10 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
     if (schluessel != null) Ablage.rundeSetzen(schluessel, null);
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => ErgebnisSeite(
-        richtig: [for (final k in r) if (!falsch.contains(k)) k],
+        richtig: [
+          for (final k in r)
+            if (!falsch.contains(k)) k
+        ],
         zumUeben: falsch,
         stand: widget.stand,
         teil: widget.teil,
@@ -467,7 +476,10 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
         return const [];
       case _Phase.richtig:
         return [
-          Text(fastRichtig ? 'Richtig! 👍' : 'Richtig! 😊👏', style: gruenFett),
+          Text(
+              Darstellung.text(
+                  fastRichtig ? 'Richtig! 👍' : 'Richtig! 😊👏', 'Richtig.'),
+              style: gruenFett),
           if (fastRichtig && naechste != null)
             Vergleich(eingabe: eingegeben, richtig: naechste!),
           if (auchMoeglichText.isNotEmpty)
@@ -477,7 +489,8 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
       case _Phase.gutGemerkt:
         return [
           Text('Gut gemerkt! ✍️', style: gruenFett),
-          if (kommtWieder) const Text('Das Wort kommt am Ende der Runde nochmal.'),
+          if (kommtWieder)
+            const Text('Das Wort kommt am Ende der Runde nochmal.'),
         ];
       case _Phase.zugedeckt:
         return const [Text('Das Wort ist zugedeckt. Schreib es aus dem Kopf.')];
@@ -575,6 +588,11 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
             const SizedBox(height: 16),
             for (final w in _rueckmeldung(theme))
               Padding(padding: const EdgeInsets.only(bottom: 8), child: w),
+            // the answer stays on screen until the child goes on
+            if (phase == _Phase.aufgedeckt) ...[
+              BelegZeile(karte: karte),
+              MeldeKnopf(key: ValueKey(karte), karte: karte),
+            ],
             Row(
               children: [
                 if (weiterAn)
@@ -592,7 +610,8 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
                     textInputAction: TextInputAction.done,
                     onSubmitted: (_) {
                       _pruefen();
-                      if (phase == _Phase.eingabe || phase == _Phase.zugedeckt) {
+                      if (phase == _Phase.eingabe ||
+                          phase == _Phase.zugedeckt) {
                         fokus.requestFocus();
                       }
                     },
@@ -632,8 +651,8 @@ class _SchreibenSeiteState extends State<SchreibenSeite>
             if (phase == _Phase.aufgedeckt) ...[
               const SizedBox(height: 12),
               FilledButton.icon(
-                style:
-                    FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52)),
                 onPressed: _gemerkt,
                 icon: const Icon(Icons.visibility_off),
                 label: const Text('Gemerkt – jetzt aus dem Kopf',
@@ -657,7 +676,8 @@ class Vergleich extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final zeichen = vergleichen(ohneSatzzeichen(eingabe), ohneSatzzeichen(richtig));
+    final zeichen =
+        vergleichen(ohneSatzzeichen(eingabe), ohneSatzzeichen(richtig));
     final grund = Theme.of(context).colorScheme.onSurface;
     const gelb = Color(0xFFFDE68A);
     Widget zelle(String? c, bool anders, {bool unten = false}) => Container(
@@ -696,7 +716,8 @@ class Vergleich extends StatelessWidget {
         Row(
           children: [
             TextButton.icon(
-              onPressed: () => Vorlesen().sprechen(richtig, seite: Seite.hinten),
+              onPressed: () =>
+                  Vorlesen().sprechen(richtig, seite: Seite.hinten),
               icon: const Icon(Icons.volume_up),
               label: const Text('Vorlesen'),
             ),

@@ -55,7 +55,8 @@ Uri? _httpsServer(Uri uri) {
   if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
     return null;
   }
-  return Uri(scheme: 'https', host: uri.host, port: uri.hasPort ? uri.port : null);
+  return Uri(
+      scheme: 'https', host: uri.host, port: uri.hasPort ? uri.port : null);
 }
 
 /// The text of a scanned QR code: `https://<host>/konto/verbinden/<code>`.
@@ -93,12 +94,66 @@ String? kontoWeiterAusLink(Uri uri) {
 /// The link of the app: `heftpilot://verbinden?server=https://<host>&code=<code>`.
 /// Only an https server is accepted. Null for everything else.
 VerbindenCode? verbindenAusLink(Uri uri) {
+  // the web link of the account page (universal link / app link)
+  if (uri.scheme == 'https') return verbindenAusQr(uri.toString());
   if (uri.scheme != 'heftpilot' || uri.host != 'verbinden') return null;
   final adresse = uri.queryParameters['server'];
   final code = uri.queryParameters['code'];
-  if (adresse == null || code == null || !_codeMuster.hasMatch(code)) return null;
+  if (adresse == null || code == null || !_codeMuster.hasMatch(code)) {
+    return null;
+  }
   final server = Uri.tryParse(adresse.trim());
   final ursprung = server == null ? null : _httpsServer(server);
   if (ursprung == null) return null;
   return VerbindenCode(ursprung, code);
 }
+
+/// The start code of a WhatsApp link (`https://<host>/konto/start/<code>`):
+/// not a connect code yet. The server makes a connect code of it when the
+/// app asks at [appAdresse]; the start code is used once and valid for two
+/// hours.
+class StartCode {
+  final Uri server;
+  final String code;
+  const StartCode(this.server, this.code);
+
+  /// Where the app asks for a connect code of its own (answers with a
+  /// redirect to `heftpilot://verbinden?…`).
+  Uri get appAdresse => server.replace(path: '/konto/start/$code/app');
+
+  @override
+  bool operator ==(Object other) =>
+      other is StartCode && other.server == server && other.code == code;
+
+  @override
+  int get hashCode => Object.hash(server, code);
+}
+
+/// `https://<host>/konto/start/<code>`; null for everything else.
+StartCode? startAusLink(Uri uri) {
+  final server = _httpsServer(uri);
+  if (server == null) return null;
+  final teile = [...uri.pathSegments];
+  if (teile.length == 4 && teile.last.isEmpty) teile.removeLast();
+  if (teile.length != 3 || teile[0] != 'konto' || teile[1] != 'start') {
+    return null;
+  }
+  if (!_codeMuster.hasMatch(teile[2])) return null;
+  return StartCode(server, teile[2]);
+}
+
+/// The text the landing page of heftpilot.de copies before it sends the
+/// person to the store: `heftpilot-code:<code>` (the start code of the
+/// link). Anything else in the clipboard is none of our business: null.
+StartCode? startAusZwischenablage(String? text) {
+  final t = text?.trim() ?? '';
+  const kopf = 'heftpilot-code:';
+  if (!t.startsWith(kopf)) return null;
+  final code = t.substring(kopf.length);
+  if (!_codeMuster.hasMatch(code)) return null;
+  return StartCode(Uri.parse('https://www.heftpilot.de'), code);
+}
+
+/// The chat with Heftpilot on WhatsApp (the number of the instance, digits
+/// only); the first word opens the menu on the server.
+String whatsappAdresse(String nummer) => 'https://wa.me/$nummer?text=HALLO';

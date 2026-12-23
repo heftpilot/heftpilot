@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueNotifier, kIsWeb;
 import 'package:heftpilot/utilities/wochenplan.dart';
 import 'package:heftpilot/daten/ablage.dart';
 import 'package:heftpilot/daten/gliederung.dart';
@@ -81,33 +81,33 @@ class Paket {
   factory Paket.fromJson(Map<String, dynamic> j, {int format = 1}) {
     final id = j['id'] as String;
     return Paket(
-        id: id,
-        titel: fachAnzeigeName(j['titel'] as String? ?? id),
-        version: j['version'] as String,
-        stand: j['stand'] as String? ?? '',
-        datei: j['datei'] as String,
-        groesse: j['groesse'] as int? ?? 0,
-        sha256: j['sha256'] as String? ?? '',
-        inhalt: ((j['inhalt'] as List?) ?? []).cast<String>(),
-        format: format,
-        hefte: [
-          for (final h in (j['hefte'] as List?) ?? const [])
-            if (h is Map)
-              Heft(id, (h['nummer'] as num).toInt(),
-                  h['name'] as String? ?? '', h['ordnung'] as String? ?? 'datum'),
-        ],
-        themen: [
-          for (final t in (j['themen'] as List?) ?? const [])
-            if (t is Map)
-              Thema(
-                  id,
-                  '${t['id']}',
-                  (t['heft'] as num?)?.toInt() ?? 0,
-                  '${t['nummer'] ?? ''}',
-                  t['name'] as String? ?? '',
-                  t['anzeige'] as String? ?? t['name'] as String? ?? ''),
-        ],
-      );
+      id: id,
+      titel: fachAnzeigeName(j['titel'] as String? ?? id),
+      version: j['version'] as String,
+      stand: j['stand'] as String? ?? '',
+      datei: j['datei'] as String,
+      groesse: j['groesse'] as int? ?? 0,
+      sha256: j['sha256'] as String? ?? '',
+      inhalt: ((j['inhalt'] as List?) ?? []).cast<String>(),
+      format: format,
+      hefte: [
+        for (final h in (j['hefte'] as List?) ?? const [])
+          if (h is Map)
+            Heft(id, (h['nummer'] as num).toInt(), h['name'] as String? ?? '',
+                h['ordnung'] as String? ?? 'datum'),
+      ],
+      themen: [
+        for (final t in (j['themen'] as List?) ?? const [])
+          if (t is Map)
+            Thema(
+                id,
+                '${t['id']}',
+                (t['heft'] as num?)?.toInt() ?? 0,
+                '${t['nummer'] ?? ''}',
+                t['name'] as String? ?? '',
+                t['anzeige'] as String? ?? t['name'] as String? ?? ''),
+      ],
+    );
   }
 }
 
@@ -180,7 +180,8 @@ class InhalteFehler implements Exception {
 class VorschauFehler extends InhalteFehler {
   final int status;
   final List<String> fehler;
-  const VorschauFehler(super.text, {required this.status, this.fehler = const []});
+  const VorschauFehler(super.text,
+      {required this.status, this.fehler = const []});
 
   /// Not logged in: the page offers the login of the account.
   bool get anmelden => status == 401;
@@ -404,7 +405,9 @@ class Inhalte {
   /// Same class (a new access to it): nothing to remove.
   static Future<void> vorigeKlasseEntfernen(
       ServerZugang? vorher, ServerZugang neu) async {
-    if (vorher == null || vorher.klasse.isEmpty || vorher.klasse == neu.klasse) {
+    if (vorher == null ||
+        vorher.klasse.isEmpty ||
+        vorher.klasse == neu.klasse) {
       return;
     }
     await klasseDatenEntfernen(vorher.klasse);
@@ -434,9 +437,44 @@ class Inhalte {
   /// access stays even if loading fails afterwards: the code is used up, the
   /// access is good, and the contents can be loaded from "Inhalte" later
   /// ([Verbunden.ladefehler] says why not).
+  /// A start code of a WhatsApp link: asks the server for a connect code of
+  /// its own (it answers with a redirect to `heftpilot://verbinden?…`; the
+  /// redirect is read, not followed). The start code is used up by this; if
+  /// it is expired or used, the server shows no redirect.
+  static Future<VerbindenCode> startEinloesen(StartCode start) async {
+    const abgelaufen = InhalteFehler('Der Link ist abgelaufen oder schon '
+        'benutzt. Schreib im WhatsApp-Chat von Heftpilot das Wort APP, dann '
+        'kommt ein neuer.');
+    final anfrage = http.Request('GET', start.appAdresse)
+      ..followRedirects = false;
+    final http.StreamedResponse antwort;
+    try {
+      antwort = await client.send(anfrage).timeout(const Duration(seconds: 30));
+    } on SocketException {
+      throw await _keineVerbindung(start.appAdresse);
+    } on http.ClientException {
+      throw await _keineVerbindung(start.appAdresse);
+    } on Exception {
+      throw const InhalteFehler('Der Server antwortet nicht. Bitte später '
+          'nochmal versuchen.');
+    }
+    await antwort.stream.drain<void>();
+    final ziel = antwort.headers['location'];
+    final uri = ziel == null ? null : Uri.tryParse(ziel);
+    final code = uri == null ? null : verbindenAusLink(uri);
+    if (code == null || code.server.host != start.server.host) throw abgelaufen;
+    return code;
+  }
+
+  /// Counts the connections made (by code, link or QR): the start page
+  /// listens and draws itself again, also when the parents' area was opened
+  /// from a link and not from the start page.
+  static final ValueNotifier<int> verbunden = ValueNotifier(0);
+
   static Future<Verbunden> verbinden(VerbindenCode v) async {
     // the code is used up by the first try: refuse before, not after
-    if (!_einzelzugang && (await Zugaenge.laden()).length >= Zugaenge.hoechstens) {
+    if (!_einzelzugang &&
+        (await Zugaenge.laden()).length >= Zugaenge.hoechstens) {
       throw const InhalteFehler('Mehr als ${Zugaenge.hoechstens} Klassen gehen '
           'nicht. Bitte erst eine entfernen.');
     }
@@ -495,6 +533,8 @@ class Inhalte {
     final neu = ServerZugang(a.server.trim(), a.benutzer, a.passwort);
     if (!_einzelzugang) {
       final r = await _eintragenUndAktivieren(neu, geraet: a.geraet);
+      await ichMerken(neu);
+      verbunden.value++;
       return Verbunden(a.klasse, a.geraet, r.anzahl, r.fehler?.text);
     }
     final vorher = await zugang();
@@ -537,12 +577,10 @@ class Inhalte {
     final uri = Uri.parse(adresse.trim());
     final teile = uri.pathSegments.where((t) => t.isNotEmpty).toList();
     if (teile.isEmpty) return null;
-    return uri
-        .replace(
-            pathSegments: [...teile.sublist(0, teile.length - 1), 'konto', ''],
-            query: null,
-            fragment: null)
-        .toString();
+    return uri.replace(
+        pathSegments: [...teile.sublist(0, teile.length - 1), 'konto', ''],
+        query: null,
+        fragment: null).toString();
   }
 
   /// Whether a host name can be resolved (DNS only, nothing is fetched).
@@ -600,7 +638,8 @@ class Inhalte {
       // that has loaded contents with this access before had its access
       // taken away on the server (family removed, account deleted); one
       // that has not just got the first entry wrong.
-      final schonGeladen = (await Ablage.listen()).any((l) => l.klasse == z.klasse);
+      final schonGeladen =
+          (await Ablage.listen()).any((l) => l.klasse == z.klasse);
       if (schonGeladen) await _sperreMerken(z, true);
       throw InhalteFehler(schonGeladen ? zugangVorbei : zugangFalsch);
     }
@@ -637,11 +676,64 @@ class Inhalte {
   /// over what the app keeps of it (see [abgleichen]).
   static Future<Katalog> katalogLesen() async {
     final z = await zugang();
-    if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    if (z == null) {
+      throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    }
     final katalog = await _katalogHolen(z);
     await abgleichen(katalog);
     await _nameMerken(z, katalog);
+    await ichMerken(z);
     return katalog;
+  }
+
+  /// What the server knows about this person in this class
+  /// (`<klasse>/ich.json`, same access as the catalogue): the own name of
+  /// the class (taken over only while the device has none) and the WhatsApp
+  /// number of the instance (kept per class; none = no WhatsApp entry).
+  /// Older servers answer 404, an access that is refused 401: ignored, and
+  /// a failure never disturbs the sync.
+  static Future<void> ichMerken(ServerZugang z) async {
+    if (_einzelzugang) return;
+    try {
+      final antwort = await client
+          .get(Uri.parse('${z.basis}ich.json'), headers: z.kopf)
+          .timeout(const Duration(seconds: 20));
+      if (antwort.statusCode != 200) return;
+      final j = jsonDecode(utf8.decode(antwort.bodyBytes));
+      if (j is! Map) return;
+      final name = j['eigener_name'];
+      if (name is String && name.trim().isNotEmpty) {
+        final neu = name.trim().length > 40
+            ? name.trim().substring(0, 40)
+            : name.trim();
+        await Zugaenge.aendern(
+            KlassenEintrag.kennungVon(z),
+            (e) =>
+                e.eigenerName.trim().isEmpty ? e.kopie(eigenerName: neu) : e);
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final nummer = j['whatsapp'];
+      final schluessel = whatsappSchluessel(z);
+      if (nummer is String && RegExp(r'^\d{8,15}$').hasMatch(nummer)) {
+        await prefs.setString(schluessel, nummer);
+      } else {
+        await prefs.remove(schluessel);
+      }
+    } catch (_) {
+      // a nicety: nothing here may break the sync
+    }
+  }
+
+  static String whatsappSchluessel(ServerZugang z) =>
+      'whatsapp_${KlassenEintrag.kennungVon(z)}';
+
+  /// The WhatsApp number of the instance for the active class; null while
+  /// the server gives none.
+  static Future<String?> whatsappNummer() async {
+    final z = await zugang();
+    if (z == null || Demo.istDemo(z)) return null;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(whatsappSchluessel(z));
   }
 
   /// The name the server gives the class goes into its entry (shown on the
@@ -698,6 +790,22 @@ class Inhalte {
   /// Where problem reports go, as the catalogue said last time.
   static Future<String?> kontakt() async =>
       mailAdresse((await SharedPreferences.getInstance()).getString('kontakt'));
+
+  /// `meldungen.json` of the class: what the moderators made of the reports
+  /// (next to `katalog.json`, same access, not part of a package). null for
+  /// anything but a readable answer: 404, no connection, a broken file all
+  /// mean "nothing new". Never changes the state of the access.
+  static Future<String?> meldungenStand(ServerZugang z) async {
+    try {
+      final antwort = await client
+          .get(Uri.parse('${z.basis}meldungen.json'), headers: z.kopf)
+          .timeout(const Duration(seconds: 20));
+      if (antwort.statusCode != 200) return null;
+      return utf8.decode(antwort.bodyBytes);
+    } on Object {
+      return null;
+    }
+  }
 
   /// Year of the class from the catalogue (for the suggested look); null
   /// when the server did not say.
@@ -804,7 +912,9 @@ class Inhalte {
   /// parked class can be switched back to without the server.
   static Future<int> laden(Paket p) async {
     final z = await zugang();
-    if (z == null) throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    if (z == null) {
+      throw const InhalteFehler('Kein Inhalte-Server eingerichtet.');
+    }
     final datei = await paketBereitstellen(z, p, nurNeu: true);
     return _einspielen(z.klasse, p, datei);
   }
@@ -935,6 +1045,7 @@ class Inhalte {
     }
     await abgleichen(katalog);
     await _nameMerken(ziel.zugang, katalog);
+    await ichMerken(ziel.zugang);
     await prefs.setStringList('inhalte_neu', []);
     await prefs.remove('inhalte_geprueft');
   }
@@ -950,7 +1061,8 @@ class Inhalte {
   static Future<VorschauInhalt> vorschauLaden(String basis,
       {String? eintrag, Uri? seite}) async {
     final adresse = (seite ?? Uri.base).resolve(basis);
-    final katalogAntwort = await _vorschauHolen(adresse.resolve('katalog.json'));
+    final katalogAntwort =
+        await _vorschauHolen(adresse.resolve('katalog.json'));
     final Katalog katalog;
     final Object? vorschau;
     try {
@@ -979,16 +1091,17 @@ class Inhalte {
       }
     }
     final ausKatalog = vorschau is Map ? vorschau['eintrag'] : null;
-    return VorschauInhalt(katalog,
-        eintrag ?? (ausKatalog is String && ausKatalog.isNotEmpty ? ausKatalog : null),
+    return VorschauInhalt(
+        katalog,
+        eintrag ??
+            (ausKatalog is String && ausKatalog.isNotEmpty ? ausKatalog : null),
         anzahl);
   }
 
   static Future<http.Response> _vorschauHolen(Uri adresse) async {
     final http.Response antwort;
     try {
-      antwort =
-          await client.get(adresse).timeout(const Duration(seconds: 60));
+      antwort = await client.get(adresse).timeout(const Duration(seconds: 60));
     } on Exception {
       throw const InhalteFehler('Der Server antwortet nicht.');
     }
@@ -1011,7 +1124,10 @@ class Inhalte {
               _ => 'Fehler vom Server (${antwort.statusCode}).',
             },
       status: antwort.statusCode,
-      fehler: [if (fehler is List) for (final f in fehler) '$f'],
+      fehler: [
+        if (fehler is List)
+          for (final f in fehler) '$f'
+      ],
     );
   }
 
@@ -1041,7 +1157,8 @@ class Inhalte {
     final prefs = await SharedPreferences.getInstance();
     final nun = jetzt ?? DateTime.now();
     // older versions stored only the day (2026-10-10): parses as midnight
-    final zuletzt = DateTime.tryParse(prefs.getString('inhalte_geprueft') ?? '');
+    final zuletzt =
+        DateTime.tryParse(prefs.getString('inhalte_geprueft') ?? '');
     // remember found updates so the hint stays until they are loaded
     final gemerkt = prefs.getStringList('inhalte_neu') ?? [];
     if (zuletzt != null &&
@@ -1082,7 +1199,8 @@ class Inhalte {
     if (_einzelzugang) return false;
     final prefs = await SharedPreferences.getInstance();
     final nun = jetzt ?? DateTime.now();
-    final zuletzt = DateTime.tryParse(prefs.getString('klassen_geprueft') ?? '');
+    final zuletzt =
+        DateTime.tryParse(prefs.getString('klassen_geprueft') ?? '');
     if (zuletzt != null && nun.difference(zuletzt) < pruefAbstand) return false;
     final aktiv = await Zugaenge.aktiv();
     var geaendert = false;
@@ -1099,7 +1217,8 @@ class Inhalte {
           await Zugaenge.aendern(
               e.kennung,
               (x) => x.kopie(
-                  neu: hat, name: name != null && name.isNotEmpty ? name : null));
+                  neu: hat,
+                  name: name != null && name.isNotEmpty ? name : null));
           geaendert = geaendert || hat != e.neu;
         }
       } on InhalteFehler {
@@ -1107,7 +1226,9 @@ class Inhalte {
       }
     }
     // checked once at least (offline for all: ask again soon)
-    if (geprueft) await prefs.setString('klassen_geprueft', nun.toIso8601String());
+    if (geprueft) {
+      await prefs.setString('klassen_geprueft', nun.toIso8601String());
+    }
     return geaendert;
   }
 

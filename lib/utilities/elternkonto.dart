@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:heftpilot/utilities/demo.dart';
 import 'package:heftpilot/utilities/inhalte.dart';
 import 'package:heftpilot/utilities/probe.dart';
@@ -197,4 +199,154 @@ class Elternkonto {
   /// Whether the picker should offer the camera: the page accepts images.
   static bool fotoMoeglich(List<String> typen) =>
       typen.any((t) => t == '*/*' || t.startsWith('image/'));
+
+  // ------------------------------------------------- last page of the account
+
+  /// How long the account reopens on the page the parents were last on;
+  /// after that it starts on its overview again.
+  static const stelleGueltig = Duration(hours: 12);
+
+  /// Path segments of the account that are never reopened by themselves:
+  /// signing in and out, confirmations, one-time links (tokens), connecting
+  /// a device or an AI program, uploads and leaving or deleting.
+  static const _nichtMerken = {
+    'anmelden',
+    'app-anmelden',
+    'app-oeffnen',
+    'abmelden',
+    'login',
+    'logout',
+    'bestaetigen',
+    'pruefung',
+    'link',
+    'einladung',
+    'warteliste',
+    'verbinden',
+    'ki-verbinden',
+    'mcp',
+    'hochladen',
+    'loeschen',
+    'entfernen',
+    'austreten',
+    'danke',
+    'app-vorschau',
+    'vorschau',
+    'bild',
+    'medium',
+    'medien',
+    'pakete',
+  };
+
+  /// One-off parameters of a page's address: the message after an action
+  /// (`ok`, `fehler`) and the old values for "rückgängig" (`r_art`, `r_…`).
+  static bool _einmalig(String name) =>
+      name == 'ok' || name == 'fehler' || name.startsWith('r_');
+
+  /// The key under which the last page of the account at [start] is kept,
+  /// for the access [z] (another server or class keeps its own).
+  static String stelleSchluessel(Uri start, ServerZugang? z) {
+    final basis = Uri(
+        scheme: start.scheme,
+        host: start.host,
+        port: start.port,
+        path: start.path);
+    return 'konto_stelle|$basis|${z?.adresse ?? ''}|${z?.benutzer ?? ''}';
+  }
+
+  /// [url] as it may be reopened later, or null if it is no page to come
+  /// back to: only pages that open in the web view, on the account's own
+  /// site and under its start ([start]), no sign-in, confirmation, token,
+  /// download or other file. One-off message parameters are dropped; the
+  /// rest of the query and the anchor (`#zeile-…`) stay.
+  static Uri? merkbar(Uri url, Uri start) {
+    if (url.scheme != 'https' || !url.hasAuthority) return null;
+    if (ziel('$url', start: start, hauptseite: true) != KontoZiel.app) {
+      return null;
+    }
+    final basis = start.path.endsWith('/') ? start.path : '${start.path}/';
+    if (!'${url.path}/'.startsWith(basis)) return null;
+    final teile = url.pathSegments.where((t) => t.isNotEmpty).toList();
+    if (teile.any(_nichtMerken.contains)) return null;
+    // a file (script, picture, archive) rather than a page
+    if (teile.isNotEmpty &&
+        teile.last.contains('.') &&
+        !teile.last.toLowerCase().endsWith('.html')) {
+      return null;
+    }
+    final query = <String, List<String>>{
+      for (final e in url.queryParametersAll.entries)
+        if (!_einmalig(e.key)) e.key: e.value,
+    };
+    return Uri(
+      scheme: url.scheme,
+      host: url.host,
+      port: url.port,
+      path: url.path,
+      queryParameters: query.isEmpty ? null : query,
+      fragment: url.fragment.isEmpty ? null : url.fragment,
+    );
+  }
+
+  /// Whether [a] and [b] are the same page (the anchor does not count).
+  static bool gleicheSeite(Uri a, Uri b) =>
+      a.host == b.host && a.port == b.port && a.path == b.path;
+
+  /// The remembered page [s] if it may still be reopened: not older than
+  /// [stelleGueltig] at [jetzt] and still a page to come back to (cleaned
+  /// again); null otherwise.
+  static KontoStelle? gueltigeStelle(KontoStelle? s,
+      {required Uri start, required DateTime jetzt}) {
+    if (s == null) return null;
+    final alter = jetzt.difference(s.zeit);
+    if (alter.isNegative || alter > stelleGueltig) return null;
+    final adresse = merkbar(s.adresse, start);
+    return adresse == null
+        ? null
+        : KontoStelle(adresse, scrollY: s.scrollY, zeit: s.zeit);
+  }
+
+  /// The first page the account opens on: [weiter] (relative to [start], a
+  /// link from the app) wins; else the remembered page [gemerkt] while it
+  /// is valid, with its scroll position; null: the start page.
+  static ({Uri adresse, double? scrollY})? ersteSeite(
+      {required Uri start,
+      String? weiter,
+      KontoStelle? gemerkt,
+      required DateTime jetzt}) {
+    if (weiter != null) return (adresse: start.resolve(weiter), scrollY: null);
+    final s = gueltigeStelle(gemerkt, start: start, jetzt: jetzt);
+    return s == null ? null : (adresse: s.adresse, scrollY: s.scrollY);
+  }
+}
+
+/// The page of the account the parents were last on, with how far it was
+/// scrolled and when (kept in the settings, see [Elternkonto.stelleSchluessel]).
+class KontoStelle {
+  final Uri adresse;
+
+  /// `window.scrollY` of the page; 0: its top.
+  final double scrollY;
+  final DateTime zeit;
+
+  const KontoStelle(this.adresse, {this.scrollY = 0, required this.zeit});
+
+  String toJson() => jsonEncode({
+        'adresse': '$adresse',
+        'y': scrollY,
+        'zeit': zeit.millisecondsSinceEpoch,
+      });
+
+  /// Null for anything that is not a stored page (old or broken value).
+  static KontoStelle? fromJson(String? text) {
+    if (text == null) return null;
+    try {
+      final j = jsonDecode(text) as Map<String, dynamic>;
+      final adresse = Uri.parse(j['adresse'] as String);
+      return KontoStelle(adresse,
+          scrollY: (j['y'] as num?)?.toDouble() ?? 0,
+          zeit: DateTime.fromMillisecondsSinceEpoch(j['zeit'] as int));
+    } on Object {
+      return null;
+    }
+  }
 }

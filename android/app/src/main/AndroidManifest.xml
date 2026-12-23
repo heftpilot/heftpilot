@@ -45,6 +45,17 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="heftpilot" android:host="konto"/>
             </intent-filter>
+            <!-- https://www.heftpilot.de/konto/start/<code> (WhatsApp) and
+                 /konto/verbinden/<code>: App Links, checked against
+                 https://www.heftpilot.de/.well-known/assetlinks.json -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="www.heftpilot.de"/>
+                <data android:pathPrefix="/konto/start/"/>
+                <data android:pathPrefix="/konto/verbinden/"/>
+            </intent-filter>
         </activity>
         <!-- parents' account: the camera app writes the photo of a page here -->
         <provider

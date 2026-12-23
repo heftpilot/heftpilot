@@ -55,6 +55,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // debug builds install next to the Play version (own data)
+            applicationIdSuffix = ".dev"
+        }
         release {
             signingConfig = signingConfigs.getByName("release")
         }
